@@ -6,13 +6,18 @@ import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream/promises';
 import { openStore, SESSION_MS } from './store.js';
 import { openFiles, HttpError } from './files.js';
+import { openApps } from './apps.js';
+import { openMedia } from './media.js';
+import { openAi } from './ai.js';
+import { openTerminals } from './terminal.js';
 
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
+const SAMPLES = fileURLToPath(new URL('../samples', import.meta.url));
 const MIN_PASSWORD = 10;
 
 const STATIC_TYPES = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml',
+  '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml',
 };
 
 // Types the browser may show in place. Everything else, HTML above all, is sent
@@ -20,6 +25,7 @@ const STATIC_TYPES = {
 const INLINE_TYPES = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
   avif: 'image/avif', bmp: 'image/bmp', ico: 'image/x-icon', svg: 'image/svg+xml',
+  heic: 'image/heic', heif: 'image/heif',
   mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', ogv: 'video/ogg',
   mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', ogg: 'audio/ogg', opus: 'audio/ogg',
   flac: 'audio/flac', aac: 'audio/aac', pdf: 'application/pdf',
@@ -29,6 +35,9 @@ const PAGE_CSP = [
   "default-src 'self'", "img-src 'self' data: blob:", "object-src 'none'",
   "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
 ].join('; ');
+
+// The terminal component adds its own <style> tags, so it gets a page of its own.
+const TERMINAL_CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
 const WELCOME = `Welcome to your server.
 
@@ -41,7 +50,7 @@ const WELCOME = `Welcome to your server.
 This is an ordinary text file. Edit it, or throw it away.
 `;
 
-export async function createApp({ dataDir }) {
+export async function createApp({ dataDir, terminal = false }) {
   await fs.mkdir(dataDir, { recursive: true });
   const firstRun = !(await fs.stat(path.join(dataDir, 'files')).catch(() => null));
   const store = openStore(path.join(dataDir, 'myserver.db'));
@@ -51,6 +60,11 @@ export async function createApp({ dataDir }) {
     for (const d of ['Documents', 'Pictures', 'Music', 'Videos']) await fs.mkdir(path.join(files.root, d));
     await fs.writeFile(path.join(files.root, 'Desktop', 'Welcome.txt'), WELCOME);
   }
+
+  const apps = await openApps(dataDir, SAMPLES, store);
+  const media = await openMedia(dataDir, files, store);
+  const ai = openAi(store);
+  const terminals = openTerminals(terminal);
 
   // ---- password guessing: 10 failures per address, then a 15 minute wait
   const attempts = new Map();
@@ -81,15 +95,19 @@ export async function createApp({ dataDir }) {
     return p;
   }
 
-  async function readJson(req) {
+  async function readBody(req, limit) {
     const chunks = [];
     let size = 0;
     for await (const c of req) {
-      if ((size += c.length) > 1024 * 1024) throw new HttpError(413, 'Request too large');
+      if ((size += c.length) > limit) throw new HttpError(413, 'Request too large');
       chunks.push(c);
     }
+    return Buffer.concat(chunks);
+  }
+  async function readJson(req, limit = 1024 * 1024) {
+    const raw = await readBody(req, limit);
     try {
-      const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+      const body = JSON.parse(raw.toString() || '{}');
       if (body && typeof body === 'object' && !Array.isArray(body)) return body;
     } catch { /* fall through */ }
     throw new HttpError(400, 'Invalid request');
@@ -166,6 +184,7 @@ export async function createApp({ dataDir }) {
   const priv = {
     'POST /api/logout': (req, res) => {
       store.endSession(cookieToken(req));
+      terminals.closeAll();
       setCookie(req, res, '');
     },
     'POST /api/password': async (req, res) => {
@@ -188,6 +207,7 @@ export async function createApp({ dataDir }) {
       return files.write(url.searchParams.get('path') ?? '', req, {
         overwrite: url.searchParams.has('overwrite'),
         ifMtime: m === null ? null : Number(m),
+        mtime: Number(url.searchParams.get('mtime')),
       });
     },
     'POST /api/mkdir': async (req) => files.mkdir((await readJson(req)).path),
@@ -211,13 +231,53 @@ export async function createApp({ dataDir }) {
     },
   };
 
+  const docName = (url) => {
+    const name = url.searchParams.get('name') ?? '';
+    if (!/^(calendar|tasks|bookmarks|app:[a-z0-9-]+)$/.test(name)) throw new HttpError(400, 'Invalid request');
+    return name;
+  };
+  Object.assign(priv, {
+    'GET /api/doc': (req, res, url) => store.doc(docName(url)),
+    'PUT /api/doc': async (req, res, url) => {
+      const { rev, data } = await readJson(req, 5e6);
+      if (!Number.isInteger(rev) || rev < 0 || !data || typeof data !== 'object') throw new HttpError(400, 'Invalid request');
+      const next = store.saveDoc(docName(url), rev, data);
+      if (next === null) throw new HttpError(409, 'This was changed somewhere else');
+      return { rev: next };
+    },
+
+    'GET /api/media': (req, res, url) => media.list(url.searchParams.get('kind') ?? ''),
+    'GET /api/thumb': (req, res, url) => media.getThumb(url.searchParams.get('path') ?? '', res),
+    'PUT /api/thumb': async (req, res, url) => media.saveThumb(url.searchParams.get('path') ?? '', await readBody(req, 300e3)),
+
+    'GET /api/apps': async () => ({ installed: apps.list(), samples: await apps.samples(), terminal: terminals.enabled }),
+    'POST /api/apps/upload': (req) => apps.stageUpload(req),
+    'POST /api/apps/url': async (req) => apps.stageUrl((await readJson(req)).url),
+    'POST /api/apps/sample': async (req) => apps.stageSample((await readJson(req)).id),
+    'POST /api/apps/install': async (req) => apps.install((await readJson(req)).token),
+    'POST /api/apps/link': async (req) => apps.addLink(await readJson(req)),
+    'POST /api/apps/uninstall': async (req) => {
+      const { id, deleteData } = await readJson(req);
+      return apps.uninstall(id, { deleteData: deleteData === true });
+    },
+
+    'GET /api/ai': () => ai.status(),
+    'PUT /api/ai/key': async (req) => ai.setKey((await readJson(req)).key),
+    'POST /api/ai/chat': async (req, res) => ai.chat(await readJson(req, 20e6), res),
+
+    'POST /api/term': async (req) => terminals.start(await readJson(req)),
+    'GET /api/term/stream': (req, res, url) => terminals.stream(url.searchParams.get('id'), res),
+    'POST /api/term/input': async (req) => terminals.input(await readJson(req)),
+    'POST /api/term/resize': async (req) => terminals.resize(await readJson(req)),
+  });
+
   async function serveStatic(req, res, url) {
     const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname).slice(1);
     const abs = path.join(PUBLIC, rel);
     const type = STATIC_TYPES[path.extname(abs)];
     if (!abs.startsWith(PUBLIC + path.sep) || !type || rel.includes('\0')) throw new HttpError(404, 'Not found');
     const body = await fs.readFile(abs);
-    res.setHeader('Content-Security-Policy', PAGE_CSP);
+    res.setHeader('Content-Security-Policy', rel === 'terminal.html' ? TERMINAL_CSP : PAGE_CSP);
     res.setHeader('Content-Type', type);
     res.setHeader('Cache-Control', 'no-cache');
     res.end(req.method === 'HEAD' ? undefined : body);
@@ -230,6 +290,7 @@ export async function createApp({ dataDir }) {
     const reading = req.method === 'GET' || req.method === 'HEAD';
     if (!url.pathname.startsWith('/api/')) {
       if (!reading) throw new HttpError(405, 'Method not allowed');
+      if (url.pathname.startsWith('/app/')) return apps.serve(req, res, url.pathname);
       return serveStatic(req, res, url);
     }
     // Another site can't add this header without permission we never give,
@@ -255,6 +316,7 @@ export async function createApp({ dataDir }) {
     EEXIST: [409, 'That name is already taken'],
     ENAMETOOLONG: [400, 'That name is too long'],
     ENOSPC: [507, 'The server’s disk is full'],
+    EISDIR: [404, 'Not found'],
     EACCES: [403, 'The server isn’t allowed to access that file'],
     EPERM: [403, 'The server isn’t allowed to access that file'],
   };
@@ -265,7 +327,7 @@ export async function createApp({ dataDir }) {
       let [status, message] = e instanceof HttpError ? [e.status, e.message] : FS_ERRORS[e.code] ?? [500, 'Something went wrong on the server'];
       if (e instanceof URIError) [status, message] = [400, 'Invalid address'];
       if (status === 500) console.error(e);
-      for (const h of ['Content-Length', 'Content-Range', 'Content-Disposition', 'ETag']) res.removeHeader(h);
+      for (const h of ['Content-Security-Policy', 'Content-Length', 'Content-Range', 'Content-Disposition', 'ETag']) res.removeHeader(h);
       // Don't sit through the rest of a large upload we've already refused.
       if (!req.complete) res.setHeader('Connection', 'close');
       res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -273,6 +335,9 @@ export async function createApp({ dataDir }) {
     });
   });
   server.requestTimeout = 0; // the default would cut off uploads after 5 minutes
-  server.on('close', () => store.close());
+  server.on('close', () => {
+    terminals.closeAll();
+    store.close();
+  });
   return { server, store };
 }

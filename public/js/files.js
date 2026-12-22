@@ -3,6 +3,7 @@ import { h, icon, iconButton, picture, toast, attempt, confirmBox, promptBox, me
 import { openWindow } from './wm.js';
 import { openFile, openEditor } from './apps.js';
 import { saveLook } from './settings.js';
+import { showThumb } from './thumbs.js';
 
 let clipboard = null; // {cut, paths}
 let dragging = null; // paths being dragged from one of our own views
@@ -114,9 +115,9 @@ async function uploadAll(files, dir) {
   if (ok && !failed.length) toast(ok === 1 ? '1 file uploaded' : `${ok} files uploaded`);
 }
 
-function pickFiles(dir) {
+export function pickFiles(dir, accept) {
   const input = h('input', {
-    type: 'file', multiple: true,
+    type: 'file', multiple: true, accept,
     onchange: () => uploadAll([...input.files].map((file) => ({ file, path: file.name })), dir),
   });
   input.click();
@@ -209,8 +210,8 @@ export class FolderView {
     }
     for (const it of this.items) {
       const kind = kindOf(it);
-      const thumb = kind === 'image' && it.size < 30e6
-        ? h('img.thumb', { src: `${rawUrl(it.path)}&v=${it.mtime}`, loading: 'lazy', alt: '', draggable: false, onerror: (e) => e.target.replaceWith(picture('image')) })
+      const thumb = kind === 'image' && it.size < 60e6
+        ? showThumb(h('img.thumb', { loading: 'lazy', alt: '', draggable: false }), it, (img) => img.replaceWith(picture('image')))
         : picture(kind);
       const el = h('div.item', { role: 'option', draggable: true, title: it.name, 'data-path': it.path },
         h('span.pic-box', {}, thumb), h('span.name', {}, it.name),

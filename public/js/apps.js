@@ -3,7 +3,8 @@ import { h, iconButton, confirmBox, promptBox, attempt, toast } from './ui.js';
 import { openWindow } from './wm.js';
 
 const MAX_TEXT = 5e6;
-const unsaved = new Set();
+/** Anything in here makes the browser ask before the page is closed. */
+export const unsaved = new Set();
 window.addEventListener('beforeunload', (e) => unsaved.size && e.preventDefault());
 
 export function openFile(item, siblings = []) {
@@ -35,7 +36,7 @@ function openMedia(item, kind) {
   openWindow({ title: item.name, app: 'viewer', pic: kind, content: stage, width: kind === 'audio' ? 420 : 800, height: kind === 'audio' ? 180 : 500 });
 }
 
-function openImages(item, all) {
+export function openImages(item, all) {
   let i = Math.max(0, all.findIndex((s) => s.path === item.path));
   if (!all.length) all = [item];
   const stage = h('div.stage', { tabIndex: 0, 'data-autofocus': '' });

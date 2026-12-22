@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Sketchpad</title>
+<script src="/app-sdk.js"></script>
+<style>
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; font: 14px system-ui, sans-serif; background: #f3f1ec; color: #222; }
+  nav { display: flex; gap: 12px; align-items: center; padding: 8px 12px; }
+  nav span { flex: 1; }
+  button { font: inherit; padding: 5px 12px; border: 1px solid #c9c4b8; border-radius: 6px; background: #fff; color: #222; }
+  canvas { flex: 1; min-height: 0; width: 100%; background: #fff; touch-action: none; cursor: crosshair; }
+</style>
+<nav>
+  <label>Colour <input type="color" id="colour" value="#e4572e"></label>
+  <label>Size <input type="range" id="size" min="1" max="40" value="5"></label>
+  <span></span>
+  <button id="clear">Clear</button>
+  <button id="save">Save picture</button>
+</nav>
+<canvas id="c"></canvas>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const canvas = $('c'), g = canvas.getContext('2d');
+  let ready = false;
+  function fit() {
+    if (!canvas.clientWidth || !canvas.clientHeight) return;
+    const old = ready ? g.getImageData(0, 0, canvas.width, canvas.height) : null;
+    ready = true;
+    // Only ever grow, so making the window smaller doesn't cut the drawing.
+    canvas.width = Math.max(canvas.width * !!old, canvas.clientWidth);
+    canvas.height = Math.max(canvas.height * !!old, canvas.clientHeight);
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, canvas.width, canvas.height);
+    if (old) g.putImageData(old, 0, 0);
+    g.lineCap = g.lineJoin = 'round';
+  }
+  new ResizeObserver(fit).observe(canvas);
+  const at = (e) => [e.offsetX * canvas.width / canvas.clientWidth, e.offsetY * canvas.height / canvas.clientHeight];
+  let last = null;
+  const stroke = (p) => {
+    g.strokeStyle = $('colour').value;
+    g.lineWidth = $('size').value;
+    g.beginPath(); g.moveTo(...last); g.lineTo(...p); g.stroke();
+    last = p;
+  };
+  canvas.onpointerdown = (e) => { canvas.setPointerCapture(e.pointerId); last = at(e); stroke(last); };
+  canvas.onpointermove = (e) => last && stroke(at(e));
+  canvas.onpointerup = canvas.onpointercancel = () => { last = null; };
+  $('clear').onclick = () => { g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height); };
+  $('save').onclick = () => canvas.toBlob(async (blob) => {
+    const saved = await myserver.files.save('Sketch.png', blob);
+    if (saved) myserver.notify('Saved ' + saved.name);
+  });
+  $('colour').onchange = () => myserver.storage.set('colour', $('colour').value);
+  myserver.storage.get('colour').then((c) => { if (c) $('colour').value = c; });
+</script>
+</html>

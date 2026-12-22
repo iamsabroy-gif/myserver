@@ -84,6 +84,7 @@ export async function openFiles(dataDir, store) {
   return {
     root,
     resolve,
+    entry,
 
     async list(rel) {
       const abs = await resolve(rel);
@@ -104,7 +105,7 @@ export async function openFiles(dataDir, store) {
      * dropped connection never leaves a half-written file behind.
      * overwrite=false picks a free name; ifMtime refuses to clobber newer changes.
      */
-    async write(rel, stream, { overwrite = false, ifMtime = null } = {}) {
+    async write(rel, stream, { overwrite = false, ifMtime = null, mtime = null } = {}) {
       let abs = await resolve(rel, { followLast: false });
       if (abs === root) throw new HttpError(400, 'Invalid path');
       const tmp = path.join(tmpDir, randomUUID());
@@ -131,6 +132,8 @@ export async function openFiles(dataDir, store) {
             }
           }
         }
+        // Uploads keep the date they had on your device.
+        if (mtime > 0 && mtime < Date.now()) await fs.utimes(tmp, new Date(), new Date(mtime));
         await fs.rename(tmp, abs);
       } catch (e) {
         await fs.rm(tmp, { force: true });

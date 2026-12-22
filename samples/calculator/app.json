@@ -1,0 +1,11 @@
+{
+  "id": "calculator",
+  "name": "Calculator",
+  "version": "1.0",
+  "author": "myserver",
+  "description": "A simple calculator. Works with the keyboard too.",
+  "icon": "icon.svg",
+  "width": 260,
+  "height": 400,
+  "permissions": []
+}

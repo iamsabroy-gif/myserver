@@ -26,6 +26,11 @@ const LINE = {
   videos: 'M3 6h13v12H3zM16 10l5-3v10l-5-3', download: 'M12 4v12M7 11l5 5 5-5M4 20h16',
   power: 'M12 3v8M6.5 6.5a8 8 0 1011 0',
   sidebar: 'M4 5h16v14H4zM10 5v14',
+  play: 'M8 5l11 7-11 7z', pause: 'M8 5v14M16 5v14', next: 'M6 5l9 7-9 7zM18 5v14', prev: 'M18 5l-9 7 9 7zM6 5v14',
+  shuffle: 'M4 7h3l10 10h3M4 17h3l3-3M14 10l3-3h3M18 5l2 2-2 2M18 15l2 2-2 2',
+  plus: 'M12 5v14M5 12h14', send: 'M12 20V5M6 11l6-6 6 6', stop: 'M7 7h10v10H7z',
+  check: 'M4 12l5 5L20 6', list: 'M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01', bold: 'M7 5h6a3.5 3.5 0 010 7H7zM7 12h7a3.5 3.5 0 010 7H7z',
+  italic: 'M10 5h8M6 19h8M14 5l-4 14', heading: 'M6 5v14M18 5v14M6 12h12', eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 100 6 3 3 0 000-6', pencil: 'M4 20l1-5L16 4l4 4L9 19z',
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6',
 };
 const svg = (body, viewBox = '0 0 24 24') => {
@@ -52,12 +57,25 @@ const PICTURES = {
   archive: page('<path d="M25 18v3M25 24v3M25 30v6"/>'),
   other: page('<circle cx="19" cy="29" r="1"/><circle cx="25" cy="29" r="1"/><circle cx="31" cy="29" r="1"/>'),
   files: app('files', '<path d="M11 33V16q0-2 2-2h7l3 3h12q2 0 2 2v14q0 2-2 2H13q-2 0-2-2z" fill="#fff" fill-opacity=".45"/><path d="M11 22h26v11q0 2-2 2H13q-2 0-2-2z" fill="#fff"/>'),
-  editor: app('editor', '<path d="M3 13.500a10.500 10.500 0 0110.500-10.500h21A10.500 10.500 0 0145 13.500z" fill="#ffc928"/><path d="M11 21h26M11 28h26M11 35h15" fill="none" stroke="#a9acb5" stroke-width="2" stroke-linecap="round"/>'),
+  editor: app('editor', '<path d="M3 13.5a10.5 10.5 0 0110.5-10.5h21A10.5 10.5 0 0145 13.5z" fill="#ffc928"/><path d="M11 21h26M11 28h26M11 35h15" fill="none" stroke="#a9acb5" stroke-width="2" stroke-linecap="round"/>'),
   settings: app('settings', '<path d="M12 17h24M12 24h24M12 31h24" stroke="#fff" stroke-opacity=".55" stroke-width="2.5" stroke-linecap="round"/><g fill="#fff"><circle cx="30" cy="17" r="3.600"/><circle cx="18" cy="24" r="3.600"/><circle cx="32" cy="31" r="3.600"/></g>'),
   viewer: app('viewer', '<circle cx="32" cy="17" r="4" fill="#fff"/><path d="M9 36l10-14 7 9 4-4 9 9z" fill="#fff"/>'),
-  trash: '<path d="M10 12h28l-3 30q-.3 2-2 2H15q-1.700 0-2-2z" fill="url(#g-bin)"/><path d="M17 19l1.500 18M24 19v18M31 19l-1.500 18" fill="none" stroke="#7b8493" stroke-width="1.600" stroke-linecap="round"/><rect x="8" y="8" width="32" height="5" rx="2.500" fill="#e9edf2" stroke="#929aa8"/><path d="M19 8q0-3 2.500-3h5q2.500 0 2.500 3" fill="none" stroke="#929aa8" stroke-width="1.600"/>',
+  launchpad: app('launchpad', ['#ff6b5e', '#ffc13d', '#4cd168', '#4aa8ff', '#fff', '#b07bff', '#ff8fc1', '#46d5d1', '#ffa04a'].map((c, i) => `<rect x="${12 + (i % 3) * 9}" y="${12 + Math.floor(i / 3) * 9}" width="6.5" height="6.5" rx="1.800" fill="${c}"/>`).join('')),
+  notes: app('notes', '<path d="M3 15V13.5A10.5 10.5 0 0113.5 3h21A10.5 10.5 0 0145 13.5V15z" fill="#8a5a2b"/><path d="M12 23h16M12 30h12M12 37h8" stroke="#b58a3e" stroke-width="2.200" stroke-linecap="round"/><path d="M27 37l2-6 9-9 4 4-9 9z" fill="#5d3b18"/>'),
+  photos: app('photos', ['#ffb400', '#ff7a2f', '#f0466c', '#b04fd8', '#4d7df2', '#28b6c9', '#3cbf6b', '#a4cf39'].map((c, i) => `<ellipse cx="24" cy="15.5" rx="4.600" ry="7" fill="${c}" fill-opacity=".82" transform="rotate(${i * 45} 24 24)"/>`).join('')),
+  music: app('music', '<path d="M19 33V15l15-3v17" fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round"/><ellipse cx="15.5" cy="33" rx="4.5" ry="3.600" fill="#fff"/><ellipse cx="30.5" cy="30" rx="4.5" ry="3.600" fill="#fff"/>'),
+  calendar: app('calendar', '<path d="M3 16v-2.5A10.5 10.5 0 0113.5 3h21A10.5 10.5 0 0145 13.5V16z" fill="#f04438"/><g fill="#5b5f68">' + [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((i) => `<rect x="${10 + (i % 4) * 7.800}" y="${21 + Math.floor(i / 4) * 7}" width="4.600" height="4.600" rx="1.200"${i === 6 ? ' fill="#f04438"' : ''}/>`).join('') + '</g>'),
+  tasks: app('tasks', '<g fill="none" stroke-width="2.600" stroke-linecap="round" stroke-linejoin="round"><path d="M11 16l2.5 2.5L18 13M11 26l2.5 2.5L18 23" stroke="#1f9d63"/><circle cx="14.5" cy="35" r="2.600" stroke="#a9acb5"/><path d="M23 16h14M23 26h14M23 35h10" stroke="#8d919b"/></g>'),
+  bookmarks: app('bookmarks', '<path d="M16 11h16v27l-8-6-8 6z" fill="#fff"/>'),
+  assistant: app('assistant', '<path d="M12 14q0-3 3-3h18q3 0 3 3v14q0 3-3 3H22l-7 6v-6q-3 0-3-3z" fill="#fff"/><path d="M24 14.5l1.700 4.800 4.800 1.700-4.800 1.700L24 27.5l-1.700-4.800-4.800-1.700 4.800-1.700z" fill="#5a55d6"/>'),
+  terminal: app('terminal', '<path d="M12 17l7 6-7 6M22 31h12" fill="none" stroke="#6ef08d" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>'),
+  store: app('store', '<path d="M24 12v16M17 22l7 7 7-7M13 36h22" fill="none" stroke="#fff" stroke-width="3.400" stroke-linecap="round" stroke-linejoin="round"/>'),
+  web: app('web', '<g fill="none" stroke="#fff" stroke-width="2.200"><circle cx="24" cy="24" r="12.5"/><ellipse cx="24" cy="24" rx="5.5" ry="12.5"/><path d="M12 20h24M12 28h24"/></g>'),
+  trash: '<path d="M10 12h28l-3 30q-.3 2-2 2H15q-1.700 0-2-2z" fill="url(#g-bin)"/><path d="M17 19l1.5 18M24 19v18M31 19l-1.5 18" fill="none" stroke="#7b8493" stroke-width="1.600" stroke-linecap="round"/><rect x="8" y="8" width="32" height="5" rx="2.5" fill="#e9edf2" stroke="#929aa8"/><path d="M19 8q0-3 2.5-3h5q2.5 0 2.5 3" fill="none" stroke="#929aa8" stroke-width="1.600"/>',
 };
+/** A built-in picture by name, or an image when given an address. */
 export const picture = (name) => {
+  if (name.startsWith('/')) return h('img.pic', { src: name, alt: '', draggable: false, onerror: (e) => e.target.replaceWith(picture('web')) });
   const s = svg(PICTURES[name], '0 0 48 48');
   s.classList.add('pic', `pic-${name}`);
   return s;
@@ -83,7 +101,8 @@ export async function attempt(fn) {
   }
 }
 
-function dialog(build) {
+/** Show a dialog. build(done) returns its contents; done(result) closes it. */
+export function dialog(build) {
   return new Promise((resolve) => {
     const d = h('dialog.dialog', { onclose: () => { d.remove(); resolve(d.result); } });
     d.append(build((result) => { d.result = result; d.close(); }));

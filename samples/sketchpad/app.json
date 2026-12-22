@@ -1,0 +1,11 @@
+{
+  "id": "sketchpad",
+  "name": "Sketchpad",
+  "version": "1.0",
+  "author": "myserver",
+  "description": "Draw with a mouse, finger or pen and save it as a picture. Remembers your last colour.",
+  "icon": "icon.svg",
+  "width": 720,
+  "height": 520,
+  "permissions": []
+}

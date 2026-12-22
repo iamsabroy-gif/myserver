@@ -1,4 +1,5 @@
-// Password, sessions, settings and the trash index, all in one SQLite file.
+// Everything except the files themselves: password, sessions, settings, the trash
+// index, installed apps and app data. All in one SQLite file.
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes, createHash, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -19,6 +20,9 @@ export function openStore(file) {
       id TEXT PRIMARY KEY, path TEXT NOT NULL, dir INTEGER NOT NULL,
       size INTEGER NOT NULL, deleted INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS docs (name TEXT PRIMARY KEY, rev INTEGER NOT NULL, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS apps (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS media (path TEXT PRIMARY KEY, sig TEXT NOT NULL, info TEXT NOT NULL);
   `);
   const q = {
     get: db.prepare('SELECT value FROM kv WHERE key = ?'),
@@ -33,11 +37,22 @@ export function openStore(file) {
     listTrash: db.prepare('SELECT * FROM trash ORDER BY deleted DESC'),
     getTrash: db.prepare('SELECT * FROM trash WHERE id = ?'),
     delTrash: db.prepare('DELETE FROM trash WHERE id = ?'),
+    doc: db.prepare('SELECT rev, value FROM docs WHERE name = ?'),
+    addDoc: db.prepare('INSERT OR IGNORE INTO docs VALUES (?, 1, ?)'),
+    saveDoc: db.prepare('UPDATE docs SET rev = rev + 1, value = ? WHERE name = ? AND rev = ?'),
+    delDoc: db.prepare('DELETE FROM docs WHERE name = ?'),
+    apps: db.prepare('SELECT value FROM apps ORDER BY rowid'),
+    app: db.prepare('SELECT value FROM apps WHERE id = ?'),
+    saveApp: db.prepare('INSERT INTO apps VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value'),
+    delApp: db.prepare('DELETE FROM apps WHERE id = ?'),
+    media: db.prepare('SELECT info FROM media WHERE path = ? AND sig = ?'),
+    saveMedia: db.prepare('INSERT INTO media VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET sig = excluded.sig, info = excluded.info'),
   };
   const get = (key) => q.get.get(key)?.value ?? null;
   const set = (key, value) => q.set.run(key, value);
 
   const store = {
+    get, set,
     hasPassword: () => get('password') !== null,
 
     // One-time code, printed in the server log, that proves whoever sets the password owns the server.
@@ -84,6 +99,37 @@ export function openStore(file) {
     listTrash: () => q.listTrash.all().map((t) => ({ ...t, dir: !!t.dir })),
     getTrash: (id) => q.getTrash.get(id),
     removeTrash: (id) => q.delTrash.run(id),
+
+    // App data. Every save names the revision it started from, so two open tabs
+    // can't silently undo each other's changes.
+    doc(name) {
+      const d = q.doc.get(name);
+      return d ? { rev: d.rev, data: JSON.parse(d.value) } : { rev: 0, data: null };
+    },
+    /** New revision number, or null if someone else saved first. */
+    saveDoc(name, rev, data) {
+      const value = JSON.stringify(data);
+      const { changes } = rev === 0 ? q.addDoc.run(name, value) : q.saveDoc.run(value, name, rev);
+      return changes ? rev + 1 : null;
+    },
+    removeDoc: (name) => q.delDoc.run(name),
+
+    listApps: () => q.apps.all().map((a) => JSON.parse(a.value)),
+    getApp(id) {
+      const a = q.app.get(id);
+      return a ? JSON.parse(a.value) : null;
+    },
+    saveApp(app) {
+      q.saveApp.run(app.id, JSON.stringify(app));
+      return app;
+    },
+    removeApp: (id) => q.delApp.run(id),
+
+    mediaInfo(path, sig) {
+      const m = q.media.get(path, sig);
+      return m ? JSON.parse(m.info) : null;
+    },
+    saveMediaInfo: (path, sig, info) => q.saveMedia.run(path, sig, JSON.stringify(info)),
     close: () => db.close(),
   };
   return store;

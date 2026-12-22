@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { deflateRawSync, crc32 } from 'node:zlib';
 import { createApp } from '../server/app.js';
 
 let dir, app, base, cookie;
@@ -146,4 +147,141 @@ test('changing the password signs out other devices; guessing is limited', async
   for (let i = 0; i < 10; i++) assert.equal((await call('POST', '/api/login', { password: 'x' })).status, 403);
   assert.equal((await call('POST', '/api/login', { password: 'a brand new password' })).status, 429);
   assert.equal((await call('GET', '/api/disk')).status, 200);
+});
+
+// ---- apps ----
+
+/** Build a zip by hand, so tests can also make ones no normal tool would. */
+function zip(entries) {
+  const locals = [], centrals = [];
+  let at = 0;
+  for (const { name, data = '', size, crc } of entries) {
+    const raw = Buffer.from(data), packed = deflateRawSync(raw), n = Buffer.from(name);
+    const fields = Buffer.alloc(16);
+    fields.writeUInt32LE(crc ?? crc32(raw), 0);
+    fields.writeUInt32LE(packed.length, 4);
+    fields.writeUInt32LE(size ?? raw.length, 8);
+    fields.writeUInt16LE(n.length, 12);
+    const l = Buffer.alloc(14);
+    l.writeUInt32LE(0x04034b50, 0);
+    l.writeUInt16LE(8, 8);
+    const c = Buffer.alloc(16);
+    c.writeUInt32LE(0x02014b50, 0);
+    c.writeUInt16LE(8, 10);
+    const tail = Buffer.alloc(14);
+    tail.writeUInt32LE(at, 10);
+    const local = Buffer.concat([l, fields, n, packed]);
+    locals.push(local);
+    centrals.push(Buffer.concat([c, fields, tail, n]));
+    at += local.length;
+  }
+  const cd = Buffer.concat(centrals), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(cd.length, 12);
+  end.writeUInt32LE(at, 16);
+  return Buffer.concat([...locals, cd, end]);
+}
+const upload = (buf) => fetch(`${base}/api/apps/upload`, { method: 'POST', headers: { cookie, 'x-myserver': '1' }, body: buf });
+const manifest = (more) => ({ name: 'demo-main/app.json', data: JSON.stringify({ id: 'demo', name: 'Demo', ...more }) });
+
+test('two tabs cannot overwrite each other’s app data', async () => {
+  const url = '/api/doc?name=tasks';
+  assert.deepEqual(await (await call('GET', url)).json(), { rev: 0, data: null });
+  assert.equal((await (await call('PUT', url, { rev: 0, data: { a: 1 } })).json()).rev, 1);
+  assert.equal((await call('PUT', url, { rev: 0, data: { a: 2 } })).status, 409);
+  assert.equal((await (await call('PUT', url, { rev: 1, data: { a: 3 } })).json()).rev, 2);
+  assert.equal((await call('GET', '/api/doc?name=ai_key')).status, 400);
+});
+
+test('an app installs, is served in a sandbox, updates and uninstalls', async () => {
+  const pkg = (more) => zip([manifest(more), { name: 'demo-main/index.html', data: '<p>hi' }, { name: 'demo-main/js/a.js', data: '1' }]);
+  const staged = await (await upload(pkg({ permissions: ['files:read'] }))).json();
+  assert.deepEqual(staged.app.permissions, ['files:read']);
+  assert.equal((await (await call('GET', '/api/apps')).json()).installed.length, 0, 'nothing is installed before you agree');
+  assert.equal((await call('POST', '/api/apps/install', { token: 'other' })).status, 409);
+  const app1 = await (await call('POST', '/api/apps/install', { token: staged.token })).json();
+
+  // Served without a cookie, because a sandboxed page can't send one.
+  const page = await fetch(`${base}/app/${app1.key}/`);
+  assert.equal(await page.text(), '<p>hi');
+  const csp = page.headers.get('content-security-policy');
+  assert.match(csp, /^sandbox allow-scripts/);
+  assert.doesNotMatch(csp, /allow-same-origin|https:|allow-popups/);
+  for (const p of [`/app/${app1.key}/..%2f..%2fmyserver.db`, `/app/${app1.key}/%2e%2e/x`, '/app/wrong/index.html', `/app/${app1.key}/js`]) {
+    assert.equal((await fetch(base + p)).status, 404, p);
+  }
+
+  const update = await (await upload(pkg({ version: '2', permissions: ['network'] }))).json();
+  assert.deepEqual(update.replaces.permissions, ['files:read']);
+  const app2 = await (await call('POST', '/api/apps/install', { token: update.token })).json();
+  assert.notEqual(app2.key, app1.key);
+  assert.match((await fetch(`${base}/app/${app2.key}/`)).headers.get('content-security-policy'), /connect-src [^;]*https:/);
+
+  await call('PUT', '/api/doc?name=app:demo', { rev: 0, data: { x: 1 } });
+  assert.equal((await call('POST', '/api/apps/uninstall', { id: 'demo' })).status, 200);
+  assert.deepEqual((await (await call('GET', '/api/doc?name=app:demo')).json()).data, { x: 1 });
+  assert.equal((await fetch(`${base}/app/${app2.key}/`)).status, 404);
+  assert.deepEqual(await fs.readdir(path.join(dir, 'apps')), []);
+});
+
+test('bad app packages are refused', async () => {
+  const page = { name: 'demo-main/index.html', data: 'x' };
+  for (const [why, buf] of Object.entries({
+    'not a zip': Buffer.from('hello'),
+    'climbs out': zip([manifest(), page, { name: '../../evil.js', data: 'x' }]),
+    absolute: zip([manifest(), page, { name: '/etc/evil', data: 'x' }]),
+    'lies about size': zip([manifest(), page, { name: 'big', data: Buffer.alloc(1e6), size: 10 }]),
+    'claims to be huge': zip([manifest(), page, { name: 'big', data: 'x', size: 4e9 }]),
+    'wrong checksum': zip([manifest(), page, { name: 'f', data: 'x', crc: 1 }]),
+    'no app.json': zip([page]),
+    'bad id': zip([manifest({ id: '../x' }), page]),
+    'unknown permission': zip([manifest({ permissions: ['everything'] }), page]),
+    'missing page': zip([manifest()]),
+    'odd icon': zip([manifest({ icon: 'index.html' }), page]),
+  })) assert.equal((await upload(buf)).status, 400, why);
+  assert.equal((await call('POST', '/api/apps/url', { url: 'file:///etc/passwd' })).status, 400);
+  assert.equal((await call('POST', '/api/apps/link', { url: 'javascript:alert(1)' })).status, 400);
+});
+
+test('photo dates and song tags are read, and previews are kept', async () => {
+  const tiff = Buffer.alloc(64);
+  tiff.write('II*\0', 0, 'latin1');
+  tiff.writeUInt32LE(8, 4);
+  tiff.writeUInt16LE(1, 8); tiff.writeUInt16LE(0x8769, 10); tiff.writeUInt32LE(26, 18);
+  tiff.writeUInt16LE(1, 26); tiff.writeUInt16LE(0x9003, 28); tiff.writeUInt32LE(44, 36);
+  tiff.write('2019:07:04 10:30:00\0', 44, 'latin1');
+  const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0, 72]), Buffer.from('Exif\0\0'), tiff, Buffer.from([0xff, 0xda])]);
+  const frame = (id, text) => Buffer.concat([Buffer.from(id), Buffer.from([0, 0, 0, text.length + 1, 0, 0, 3]), Buffer.from(text)]);
+  const tags = Buffer.concat([frame('TIT2', 'Blue'), frame('TPE1', 'Somebody')]);
+  const mp3 = Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, tags.length]), tags]);
+  await fs.writeFile(path.join(dir, 'files/Pictures/p.jpg'), jpg);
+  await fs.writeFile(path.join(dir, 'files/Music/s.mp3'), mp3);
+  await fs.writeFile(path.join(dir, 'files/Pictures/broken.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0xff]));
+
+  const photos = await (await call('GET', '/api/media?kind=image')).json();
+  assert.equal(photos.find((p) => p.name === 'p.jpg').taken, new Date(2019, 6, 4, 10, 30).getTime());
+  assert.equal(photos.find((p) => p.name === 'broken.jpg').taken, null);
+  const song = (await (await call('GET', '/api/media?kind=audio')).json()).find((s) => s.name === 's.mp3');
+  assert.equal(song.title, 'Blue');
+  assert.equal(song.artist, 'Somebody');
+
+  const url = '/api/thumb?path=Pictures/p.jpg';
+  assert.equal((await call('GET', url)).status, 204);
+  const put = (body) => fetch(base + url, { method: 'PUT', headers: { cookie, 'x-myserver': '1' }, body });
+  assert.equal((await put(Buffer.from('<script>'))).status, 400);
+  assert.equal((await put(jpg)).status, 200);
+  assert.equal((await call('GET', url)).headers.get('content-type'), 'image/jpeg');
+  assert.equal((await call('GET', '/api/thumb?path=../myserver.db')).status, 400);
+});
+
+test('the AI key is never handed back, and Terminal is off by default', async () => {
+  const key = 'sk-ant-test-0123456789abcdef';
+  assert.equal((await call('PUT', '/api/ai/key', { key })).status, 200);
+  const status = await (await call('GET', '/api/ai')).text();
+  assert.deepEqual(JSON.parse(status).ready, true);
+  for (const u of ['/api/ai', '/api/state', '/api/apps']) assert.doesNotMatch(await (await call('GET', u)).text(), /sk-ant/);
+  await call('PUT', '/api/ai/key', { key: '' });
+  assert.equal((await call('POST', '/api/term', { cols: 80, rows: 24 })).status, 403);
+  for (const u of ['/api/term/stream?id=x', '/api/apps', '/api/media?kind=image', '/api/doc?name=tasks']) assert.equal((await fetch(base + u)).status, 401, u);
 });

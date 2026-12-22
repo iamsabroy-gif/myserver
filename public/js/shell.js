@@ -2,11 +2,17 @@
 import { api } from './api.js';
 import { h, picture, iconButton, attempt, menu, menuAnchor, dismissMenu } from './ui.js';
 import { windows, activeWindow } from './wm.js';
+import { currentLook } from './wallpaper.js';
+import { saveLook } from './settings.js';
 
-export function startShell(apps, toggleSearch) {
-  const app = (id) => apps.find((a) => a.id === id);
+const DEFAULT_DOCK = ['files', 'notes', 'photos', 'music', 'calendar', 'tasks', 'assistant', 'store', 'settings'];
+
+/** getApps() lists every app; it changes as apps are installed and removed. */
+export function startShell(getApps, toggleSearch) {
+  const app = (id) => getApps().find((a) => a.id === id) ?? { id, name: 'App' };
   menuBar(app, toggleSearch);
-  dock(apps, app);
+  dock(getApps, app);
+  window.addEventListener('apps-changed', () => window.dispatchEvent(new Event('windows-changed')));
   window.dispatchEvent(new Event('windows-changed'));
 }
 
@@ -68,12 +74,29 @@ function menuBar(app, toggleSearch) {
       windows().length > 0 && null,
       ...windows().map((w) => ({ label: `${w === win() ? '✓ ' : ''}${w.title}`, run: () => w.focus() })),
     ].filter((i) => i !== false), { className: 'window-menu' }),
-    h('span.space', {}), search, clock);
+    h('span.space', {}), h('span', { id: 'menu-extras' }), search, clock);
   window.addEventListener('windows-changed', () => { name.textContent = app(win()?.app ?? 'files').name; });
   bar.hidden = false;
 }
 
-function dock(apps, app) {
+/** Every app on one screen. */
+function launchpad(getApps, pinMenu) {
+  const before = document.activeElement;
+  const el = h('div.launchpad', { role: 'dialog', 'aria-label': 'All apps', tabIndex: -1 });
+  const close = () => { el.remove(); before?.focus?.({ preventScroll: true }); };
+  el.append(h('div.launch-grid', {}, getApps().filter((a) => a.run && a.id !== 'trash').map((a) =>
+    h('button', {
+      type: 'button',
+      onclick: () => { close(); a.run(); },
+      oncontextmenu: (e) => { e.preventDefault(); pinMenu(a, e.clientX, e.clientY); },
+    }, picture(a.pic ?? a.id), h('span', {}, a.name)))));
+  el.addEventListener('click', (e) => !e.target.closest('button') && close());
+  el.addEventListener('keydown', (e) => e.key === 'Escape' && close());
+  document.body.append(el);
+  el.querySelector('button').focus();
+}
+
+function dock(getApps, app) {
   const el = document.getElementById('dock');
   let pointerX = null;
 
@@ -91,7 +114,7 @@ function dock(apps, app) {
   };
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   el.addEventListener('pointermove', (e) => {
-    if (e.pointerType !== 'mouse' || still.matches || innerWidth <= 700) return;
+    if (e.pointerType !== 'mouse' || still.matches || innerWidth <= 900) return;
     pointerX = e.clientX;
     magnify();
   });
@@ -107,17 +130,39 @@ function dock(apps, app) {
     // Bring all of the app's windows forward, keeping their order.
     open.sort((p, q) => p.el.style.zIndex - q.el.style.zIndex).forEach((w) => w.focus());
   };
+  const pins = () => currentLook().dock ?? DEFAULT_DOCK;
+  const pinMenu = (a, x, y) => {
+    const pinned = pins().includes(a.id);
+    const mine = windows().filter((w) => w.app === a.id);
+    menu(x, y, [
+      a.run && { label: 'Open', run: a.run },
+      a.run && a.id !== 'trash' && {
+        label: pinned ? 'Remove from Dock' : 'Keep in Dock',
+        run: () => { saveLook({ dock: pinned ? pins().filter((p) => p !== a.id) : [...pins(), a.id] }); draw(); },
+      },
+      mine.length > 0 && { label: 'Quit', run: async () => { for (const w of mine) await w.close(); } },
+    ].filter(Boolean));
+  };
   const draw = () => {
+    const apps = getApps();
     const all = windows();
     const running = (a) => all.some((w) => w.app === a.id);
-    const icon = (a) => item(a.name, a.id, () => click(a), running(a));
+    const icon = (a) => {
+      const b = item(a.name, a.pic ?? a.id, () => click(a), running(a));
+      b.addEventListener('contextmenu', (e) => { e.preventDefault(); pinMenu(a, e.clientX, e.clientY - 110); });
+      return b;
+    };
+    const pinned = pins().map((id) => apps.find((a) => a.id === id)).filter(Boolean);
     el.replaceChildren(
-      ...apps.filter((a) => a.id !== 'trash' && (!a.hidden || running(a))).map(icon),
+      item('All apps', 'launchpad', () => launchpad(getApps, pinMenu)),
+      ...pinned.map(icon),
+      ...apps.filter((a) => a.id !== 'trash' && running(a) && !pinned.includes(a)).map(icon),
       h('hr'),
       ...all.filter((w) => w.minimised).map((w) => item(w.title, w.pic, () => w.focus())),
       icon(app('trash')));
     magnify();
   };
   window.addEventListener('windows-changed', draw);
+  window.addEventListener('look-changed', draw);
   el.hidden = false;
 }

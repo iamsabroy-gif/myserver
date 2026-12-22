@@ -5,15 +5,35 @@ import { applyLook } from './wallpaper.js';
 import { FolderView, openFiles, openTrash } from './files.js';
 import { openEditor, openFile } from './apps.js';
 import { openSettings } from './settings.js';
+import { openNotes } from './notes.js';
+import { openPhotos } from './photos.js';
+import { openMusic } from './music.js';
+import { openCalendar } from './calendar.js';
+import { openTasks } from './tasks.js';
+import { openBookmarks } from './bookmarks.js';
+import { openAssistant } from './assistant.js';
+import { openTerminal } from './terminal.js';
+import { openStore, installedApps, loadApps } from './store.js';
 
 const APPS = [
   { id: 'files', name: 'Files', run: () => openFiles() },
+  { id: 'notes', name: 'Notes', run: openNotes },
+  { id: 'photos', name: 'Photos', run: openPhotos },
+  { id: 'music', name: 'Music', run: openMusic },
+  { id: 'calendar', name: 'Calendar', run: openCalendar },
+  { id: 'tasks', name: 'Tasks', run: openTasks },
+  { id: 'bookmarks', name: 'Bookmarks', run: openBookmarks },
+  { id: 'assistant', name: 'Assistant', run: openAssistant },
   { id: 'editor', name: 'Text Editor', run: () => openEditor() },
+  { id: 'terminal', name: 'Terminal', run: openTerminal },
+  { id: 'store', name: 'App Store', run: openStore },
   { id: 'settings', name: 'Settings', run: openSettings },
   // Listed in the Dock only while a file is open in it.
   { id: 'viewer', name: 'Viewer', hidden: true },
   { id: 'trash', name: 'Trash', run: openTrash },
 ];
+/** Built-in apps followed by the ones you installed. */
+const allApps = () => [...APPS, ...installedApps()];
 
 let look = {};
 try { look = JSON.parse(localStorage.getItem('look')) ?? {}; } catch { /* start fresh */ }
@@ -35,7 +55,8 @@ async function start() {
   // A file dropped where nothing accepts it would otherwise replace the whole page.
   for (const t of ['dragover', 'drop']) window.addEventListener(t, (e) => e.preventDefault());
 
-  startShell(APPS, spotlight());
+  await attempt(loadApps);
+  startShell(allApps, spotlight());
   desktop.hidden = false;
 }
 
@@ -59,7 +80,7 @@ function spotlight() {
   let timer, ticket;
   const search = () => {
     const text = input.value.trim().toLowerCase();
-    results.replaceChildren(...APPS.filter((a) => a.run && a.name.toLowerCase().includes(text)).map((a) => row(a.id, a.name, null, a.run)));
+    results.replaceChildren(...allApps().filter((a) => a.run && a.name.toLowerCase().includes(text)).map((a) => row(a.pic ?? a.id, a.name, null, a.run)));
     clearTimeout(timer);
     const mine = (ticket = {});
     if (!text) return;

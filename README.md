@@ -1,8 +1,10 @@
 # myserver
 
-A personal desktop in the browser, running on your own server. It has windows, a
-file manager, a text editor, and viewers for images, video, audio and PDFs.
-It's built for one person.
+A personal desktop in the browser, running on your own server. It's built for one person.
+
+It comes with Files, Notes, Photos, Music, Calendar, Tasks, Bookmarks, a text editor, viewers
+for images, video, audio and PDFs, an AI assistant and a terminal. You can install more apps
+from the App Store window, or [write your own](docs/APPS.md).
 
 ## Start it
 
@@ -31,6 +33,34 @@ Put any of these in a file called `.env` next to `docker-compose.yml`:
 | `PORT` | `8080` | Port to listen on |
 | `PUID`, `PGID` | `1000` | User and group that own `./data`. Run `id` to see yours. |
 
+## Assistant
+
+It uses Claude through your own Anthropic API key, which Anthropic bills by use. Open Assistant and
+paste a key, or start the server with `ANTHROPIC_API_KEY` set. What you type, and the files it
+reads to answer you, are sent to Anthropic. It asks before it creates, changes or deletes anything.
+The model it uses needs an Anthropic organization with 30-day data retention.
+
+## Terminal
+
+Off by default, because it gives anyone who is signed in the full power of the account running the
+server, far beyond `data/files`. If only you can reach the server, turn it on with:
+
+```bash
+TERMINAL=1 npm start
+```
+
+It needs Python 3 on the server, so it doesn't work in the Docker image.
+
+## Installing apps
+
+Open App Store. An app package is a zip file or a GitHub project made for this server. It runs in a
+sandbox: it can't see your files, your session or the internet unless it asks for that and you
+agree when installing it.
+
+Other self-hosted services, such as Jellyfin or Home Assistant, can't be installed from here, since
+that would mean giving this server control of Docker. Install them as they describe, then add their
+address in App Store to get an icon.
+
 ## Reaching it from other devices
 
 Plain HTTP sends your password and files unencrypted, so don't open the port to the internet.
@@ -54,7 +84,12 @@ Everything is in `./data`:
 
 - `data/files`: your files, as ordinary files and folders
 - `data/trash`: deleted items, until you empty the Trash
-- `data/myserver.db`: password hash, sessions, settings and the Trash index
+- `data/apps`: installed apps
+- `data/thumbs`: photo previews, safe to delete
+- `data/myserver.db`: password hash, sessions, settings, the Trash index, your calendar, tasks and
+  bookmarks, app data and your AI key. Keep copies of it private.
+
+Notes are ordinary Markdown files in `data/files/Notes`.
 
 To back up, stop the server and copy the `data` folder. There are no automatic backups.
 
@@ -68,17 +103,21 @@ docker compose exec myserver npm run -s reset-password
 
 ## How it's built
 
-There are no npm packages and no build step. The server is plain Node.js, the browser side is plain JavaScript.
+There are no npm packages to install and no build step. The terminal display is a copy of
+[xterm.js](https://xtermjs.org) in `public/vendor`. The server is plain Node.js, the browser side is plain JavaScript.
 
 - `server/files.js`: all file access, including the checks that keep it inside `data/files`
 - `server/store.js`: SQLite storage
 - `server/app.js`: HTTP routes, sign-in and security headers
+- `server/apps.js`, `server/zip.js`: installing and serving third-party apps
+- `server/media.js`, `server/ai.js`, `server/terminal.js`: what Photos, Music, Assistant and Terminal need
+- `public/js/thirdparty.js`: runs third-party apps and enforces their permissions
 - `public/js/wm.js`: windows
 - `public/js/shell.js`: menu bar and Dock
 - `public/js/files.js`: file manager and Trash
 - `public/js/apps.js`: editor and viewers
 
-To add an app, write a function that calls `openWindow({ title, app, content })`, list it in
+To add a built-in app, write a function that calls `openWindow({ title, app, content })`, list it in
 `APPS` in `public/js/main.js`, and draw an icon with the same id in `PICTURES` in `public/js/ui.js`.
 
 Run the server tests with `npm test`.

@@ -8,7 +8,7 @@ const port = Number(process.env.PORT ?? 8080);
 
 let app;
 try {
-  app = await createApp({ dataDir });
+  app = await createApp({ dataDir, terminal: process.env.TERMINAL === '1' });
 } catch (e) {
   if (['EACCES', 'EPERM', 'EROFS', 'ERR_SQLITE_ERROR'].includes(e.code)) {
     console.error(`Can't write to the data folder ${dataDir} (${e.message}).`);
@@ -29,11 +29,13 @@ if (process.argv[2] === 'reset-password') {
 } else {
   server.listen(port, host, () => {
     console.log(`myserver is running at http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
+    if (process.env.TERMINAL === '1') console.log('Terminal is on: anyone signed in can run commands as this user.');
     if (!store.hasPassword()) printCode();
   });
   for (const sig of ['SIGINT', 'SIGTERM']) {
     process.on(sig, () => {
       server.close(() => process.exit(0));
+      server.closeIdleConnections();
       setTimeout(() => process.exit(0), 3000).unref();
     });
   }

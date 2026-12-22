@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Calculator</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: grid; grid-template-rows: 1fr auto; background: #26272c; color: #fff; font: 20px system-ui, sans-serif; }
+  output { align-self: end; padding: 8px 16px; text-align: right; font-size: 40px; font-weight: 300; overflow-x: auto; white-space: nowrap; }
+  div { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; height: 290px; }
+  button { font: inherit; color: inherit; border: 0; background: #55575f; }
+  button:active { background: #777a84; }
+  .op { background: #f7931e; } .fn { background: #3f4148; } .wide { grid-column: span 2; }
+  button:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
+</style>
+<output id="out" aria-live="polite">0</output>
+<div id="keys"></div>
+<script>
+  const out = document.getElementById('out');
+  let shown = '0', stored = null, op = null, fresh = true;
+  const show = () => { out.textContent = shown; };
+  const fix = (n) => (Number.isFinite(n) ? String(+n.toPrecision(12)) : 'Error');
+  const run = { '+': (a, b) => a + b, '−': (a, b) => a - b, '×': (a, b) => a * b, '÷': (a, b) => a / b };
+  function equals() {
+    if (op && stored !== null) shown = fix(run[op](stored, +shown));
+    stored = null; op = null; fresh = true;
+  }
+  function press(k) {
+    if (shown === 'Error') { shown = '0'; stored = op = null; fresh = true; }
+    if (/\d/.test(k)) { shown = fresh || shown === '0' ? k : shown + k; fresh = false; }
+    else if (k === '.') { if (fresh) shown = '0.'; else if (!shown.includes('.')) shown += '.'; fresh = false; }
+    else if (k === 'C') { shown = '0'; stored = op = null; fresh = true; }
+    else if (k === '±') shown = fix(-shown);
+    else if (k === '%') shown = fix(shown / 100);
+    else if (k === '=') equals();
+    else { if (!fresh || stored === null) { const next = k; equals(); stored = +shown; op = next; } else op = k; fresh = true; }
+    show();
+  }
+  for (const k of 'C±%÷789×456−123+0.='.split('')) {
+    const b = document.createElement('button');
+    b.textContent = k;
+    b.className = '÷×−+='.includes(k) ? 'op' : 'C±%'.includes(k) ? 'fn' : k === '0' ? 'wide' : '';
+    b.onclick = () => press(k);
+    document.getElementById('keys').append(b);
+  }
+  const map = { '/': '÷', '*': '×', '-': '−', Enter: '=', Escape: 'C', c: 'C' };
+  addEventListener('keydown', (e) => {
+    const k = map[e.key] ?? e.key;
+    if (/^[\d.+=%÷×−C]$/.test(k)) { e.preventDefault(); press(k); }
+  });
+</script>
+</html>

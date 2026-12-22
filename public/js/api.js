@@ -31,11 +31,47 @@ export const api = {
 
 export const rawUrl = (path, download) => `/api/raw?path=${q(path)}${download ? '&download' : ''}`;
 
+/** A small shared document, such as the calendar. Safe to change from two tabs. */
+export class Doc extends EventTarget {
+  constructor(name, empty) {
+    super();
+    Object.assign(this, { url: `/api/doc?name=${name}`, empty, rev: 0, data: structuredClone(empty), queue: Promise.resolve() });
+  }
+  async load() {
+    const { rev, data } = await api.get(this.url);
+    this.rev = rev;
+    this.data = data ?? structuredClone(this.empty);
+    this.dispatchEvent(new Event('change'));
+    return this.data;
+  }
+  /** change(data) edits the data in place. It runs again if someone else saved first. */
+  update(change) {
+    const run = async () => {
+      for (let tries = 0; ; tries++) {
+        const next = structuredClone(this.data);
+        change(next);
+        try {
+          this.rev = (await api.put(this.url, { rev: this.rev, data: next })).rev;
+          this.data = next;
+          this.dispatchEvent(new Event('change'));
+          return;
+        } catch (e) {
+          if (e.status !== 409 || tries > 4) throw e;
+          await this.load();
+        }
+      }
+    };
+    const done = this.queue.then(run);
+    this.queue = done.catch(() => {});
+    return done;
+  }
+}
+
 /** Upload with progress, which fetch can't report. */
 export function upload(path, file, onProgress, signal) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
-    x.open('PUT', `/api/write?path=${q(path)}`);
+    x.open('PUT', `/api/write?path=${q(path)}&mtime=${file.lastModified || 0}`);
     x.setRequestHeader('x-myserver', '1');
     x.upload.onprogress = (e) => onProgress(e.loaded);
     x.onload = () => {
@@ -70,7 +106,7 @@ const dateFmt = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeSt
 export const formatDate = (ms) => dateFmt.format(ms);
 
 const KINDS = {
-  image: 'png jpg jpeg gif webp avif bmp ico svg',
+  image: 'png jpg jpeg gif webp avif bmp ico svg heic heif',
   video: 'mp4 m4v webm mov ogv',
   audio: 'mp3 m4a wav ogg opus flac aac',
   pdf: 'pdf',

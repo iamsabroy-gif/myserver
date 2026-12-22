@@ -1,0 +1,217 @@
+// Notes: Markdown files in the Notes folder, saved as you type.
+import { api, filesChanged } from './api.js';
+import { h, iconButton, attempt, toast, confirmBox } from './ui.js';
+import { openWindow } from './wm.js';
+import { markdown } from './markdown.js';
+import { unsaved } from './apps.js';
+
+const DIR = 'Notes';
+const file = (title) => `${DIR}/${title}.md`;
+const clean = (t) => t.replace(/[/\\\0]/g, '-').replace(/^\.+/, '').trim().slice(0, 120);
+const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+
+let win = null;
+export async function openNotes() {
+  if (win) return win.focus();
+  let notes = [];
+  let note = null; // {title, mtime, saved}
+  let timer;
+  let saving = Promise.resolve(true);
+  let reading = true;
+
+  const list = h('div.side-list', { role: 'list' });
+  const filter = h('input', { type: 'search', placeholder: 'Search notes', 'aria-label': 'Search notes', oninput: () => drawList() });
+  const title = h('input.note-title', { 'aria-label': 'Title', placeholder: 'Title', onchange: () => rename() });
+  const box = h('textarea', { 'aria-label': 'Note', placeholder: 'Start writing…', 'data-autofocus': '' });
+  const page = h('div.prose', { ondblclick: (e) => !e.target.closest('input, a') && setReading(false) });
+  const state = h('span.grow', {});
+  const toggle = h('button', { type: 'button', onclick: () => setReading(!reading) });
+
+  /** Put marks around the selection, or at the start of each selected line. */
+  const wrap = (mark) => {
+    const { selectionStart: a, selectionEnd: b, value } = box;
+    box.setRangeText(mark + value.slice(a, b) + mark, a, b);
+    box.setSelectionRange(a + mark.length, b + mark.length);
+    changed();
+  };
+  const prefix = (mark) => {
+    const { selectionStart: a, selectionEnd: b, value } = box;
+    const from = value.lastIndexOf('\n', a - 1) + 1;
+    const text = value.slice(from, b).split('\n').map((l) => (l.startsWith(mark) ? l.slice(mark.length) : mark + l)).join('\n');
+    box.setRangeText(text, from, b, 'end');
+    changed();
+  };
+  const tools = h('span.tools', {},
+    iconButton('heading', 'Heading', () => prefix('## ')), iconButton('bold', 'Bold (⌘B)', () => wrap('**')), iconButton('italic', 'Italic (⌘I)', () => wrap('*')),
+    iconButton('list', 'List', () => prefix('- ')), iconButton('check', 'Checklist', () => prefix('- [ ] ')));
+  tools.addEventListener('pointerdown', (e) => e.preventDefault()); // keep the selection
+  const remove = iconButton('trash', 'Move note to Trash', () => trash());
+  const editor = h('div.note', { hidden: true }, h('div.toolbar', {}, tools, state, toggle, remove), title, box, page);
+  const blank = h('p.empty', {}, 'Choose a note, or make a new one.');
+
+  const dirty = () => note && box.value !== note.saved;
+  const status = (t) => { state.textContent = t; };
+
+  function setReading(on) {
+    reading = on;
+    if (on) {
+      page.replaceChildren(...(box.value.trim() ? markdown(box.value, { onCheck: tick }) : [h('p.empty', {}, 'This note is empty. Double-click to write.')]));
+    }
+    page.hidden = !on;
+    box.hidden = tools.hidden = on;
+    toggle.textContent = on ? 'Edit' : 'Done';
+    if (!on) box.focus();
+  }
+  function tick(line) {
+    const lines = box.value.split('\n');
+    lines[line] = lines[line].replace(/\[([ xX])\]/, (m, c) => (c === ' ' ? '[x]' : '[ ]'));
+    box.value = lines.join('\n');
+    changed();
+  }
+  function changed() {
+    if (!note) return;
+    unsaved.add(box);
+    status('Saving…');
+    clearTimeout(timer);
+    timer = setTimeout(save, 700);
+  }
+
+  /** Save if needed. Saves run one after another; resolves to whether all is saved. */
+  function save() {
+    clearTimeout(timer);
+    const n = note;
+    saving = saving.then(async () => {
+      if (!n || n !== note || !dirty()) return true;
+      const value = box.value;
+      const put = (path, opts) => api.save(path, new Blob([value]), opts);
+      try {
+        let r;
+        try {
+          r = await put(file(n.title), { overwrite: true, ifMtime: n.mtime });
+        } catch (e) {
+          if (e.status !== 409) throw e;
+          // Someone else changed it. Keep both versions rather than choosing one.
+          r = await put(file(`${n.title} (my copy)`), {});
+          n.title = r.name.replace(/\.md$/, '');
+          title.value = n.title;
+          toast('This note was also changed somewhere else, so yours was saved as a copy');
+          load();
+        }
+        n.mtime = r.mtime;
+        n.saved = value;
+        if (!dirty()) unsaved.delete(box);
+        status('Saved');
+        return true;
+      } catch (e) {
+        status(`Not saved: ${e.message}`);
+        return false;
+      }
+    });
+    return saving;
+  }
+
+  async function leave() {
+    if (!dirty() || (await save())) return true;
+    return !!(await confirmBox({ title: 'This note couldn’t be saved', text: 'If you go on, your latest changes to it are lost.', buttons: [{ label: 'Lose changes', value: true, danger: true }] }));
+  }
+
+  async function open(item, edit = false) {
+    if (!(await leave())) return;
+    await attempt(async () => {
+      const r = await api.raw(item.path);
+      const text = await r.text();
+      box.value = text;
+      note = { title: item.name.replace(/\.md$/, ''), mtime: r.headers.get('x-mtime'), saved: box.value };
+      unsaved.delete(box);
+      title.value = note.title;
+      status('');
+      editor.hidden = false;
+      blank.hidden = true;
+      content.classList.add('has-note');
+      setReading(!edit);
+      drawList();
+    });
+  }
+  async function rename() {
+    const to = clean(title.value);
+    if (!note || !to || to === note.title) { title.value = note?.title ?? ''; return; }
+    if (!(await save())) return;
+    const ok = await attempt(() => api.post('/api/move', { from: file(note.title), to: file(to) }));
+    if (ok) note.title = to;
+    title.value = note.title;
+    filesChanged();
+  }
+  async function create() {
+    if (!(await leave())) return;
+    const made = await attempt(() => api.save(file('New note'), new Blob([])));
+    if (!made) return;
+    await load();
+    await open(made, true);
+    title.focus();
+    title.select();
+  }
+  async function trash() {
+    if (!(await save())) return;
+    const path = file(note.title);
+    if (!(await attempt(() => api.post('/api/trash', { paths: [path] })))) return;
+    close();
+    toast('Note moved to Trash');
+    filesChanged();
+  }
+  function close() {
+    note = null;
+    unsaved.delete(box);
+    editor.hidden = true;
+    blank.hidden = false;
+    content.classList.remove('has-note');
+  }
+
+  function drawList() {
+    const want = filter.value.trim().toLowerCase();
+    const shown = notes.filter((n) => n.name.toLowerCase().includes(want));
+    list.replaceChildren(...shown.map((n) => h('button', {
+      type: 'button', className: note && n.path === file(note.title) ? 'here' : '', onclick: () => open(n),
+    }, h('strong', {}, n.name.replace(/\.md$/, '')), h('small', {}, day.format(n.mtime)))),
+    ...(shown.length ? [] : [h('p.empty', {}, want ? 'Nothing found.' : 'No notes yet.')]));
+  }
+  async function load() {
+    try {
+      notes = (await api.list(DIR)).filter((n) => !n.dir && n.name.endsWith('.md')).sort((a, b) => b.mtime - a.mtime);
+    } catch (e) {
+      if (e.status !== 404) toast(e.message, { error: true });
+      notes = [];
+    }
+    if (note && !dirty() && !notes.some((n) => n.path === file(note.title))) close();
+    drawList();
+  }
+
+  box.addEventListener('input', changed);
+  box.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if ((e.metaKey || e.ctrlKey) && ['b', 'i', 's'].includes(k)) {
+      e.preventDefault();
+      if (k === 's') save(); else wrap(k === 'b' ? '**' : '*');
+    }
+    // Enter continues a list; Enter on an empty item ends it.
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && box.selectionStart === box.selectionEnd) {
+      const at = box.selectionStart;
+      const from = box.value.lastIndexOf('\n', at - 1) + 1;
+      const m = /^(\s*)([-*+]|(\d+)\.)( \[[ xX]\])? /.exec(box.value.slice(from, at));
+      if (!m) return;
+      e.preventDefault();
+      if (from + m[0].length === at) box.setRangeText('', from, at, 'end');
+      else box.setRangeText(`\n${m[1]}${m[3] ? `${+m[3] + 1}.` : m[2]}${m[4] ? ' [ ]' : ''} `, at, at, 'end');
+      changed();
+    }
+  });
+
+  const handle = h('div.toolbar', {}, h('strong.heading', {}, 'Notes'), iconButton('plus', 'New note', create));
+  const content = h('div.split', {}, h('aside.places', {}, filter, list), handle,
+    h('div.pane', {}, h('button.back', { type: 'button', onclick: async () => { if (await leave()) close(); } }, '‹ Notes'), blank, editor));
+  window.addEventListener('files-changed', load);
+  win = openWindow({
+    title: 'Notes', app: 'notes', width: 880, height: 580, handle, content, canClose: leave,
+    onClose: () => { win = null; unsaved.delete(box); clearTimeout(timer); window.removeEventListener('files-changed', load); },
+  });
+  await load();
+}
