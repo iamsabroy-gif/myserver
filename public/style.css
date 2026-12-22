@@ -140,7 +140,8 @@ svg.line { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-w
 .files-app > :not(.places) { background: var(--surface); }
 .files-app .toolbar { padding: 0 12px; }
 .heading { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 15px; margin-left: 8px; }
-.places { grid-row: 1 / 4; padding: 56px 10px 10px; border-right: 1px solid var(--edge); display: flex; flex-direction: column; gap: 1px; overflow: auto; background: var(--glass); backdrop-filter: blur(30px) saturate(1.8); -webkit-backdrop-filter: blur(30px) saturate(1.8); }
+/* The clear top border keeps what scrolls from passing under the window buttons. */
+.places { grid-row: 1 / 4; padding: 3px 10px 10px; border-top: 53px solid transparent; display: flex; flex-direction: column; gap: 1px; overflow: auto; background: linear-gradient(var(--edge), var(--edge)) right / 1px 100% no-repeat border-box, var(--glass); backdrop-filter: blur(30px) saturate(1.8); -webkit-backdrop-filter: blur(30px) saturate(1.8); }
 .places small { padding: 0 8px 4px; font-size: 11px; font-weight: 600; }
 .places button { display: flex; gap: 8px; align-items: center; border: 0; background: none; text-align: left; padding: 5px 8px; }
 .places svg { color: var(--accent); }
@@ -242,7 +243,7 @@ svg.line { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-w
   .lights { gap: 16px; } .light { width: 16px; height: 16px; } .light::before { inset: -12px -8px; }
   .files-app { grid-template: 52px auto minmax(0, 1fr) 28px / minmax(0, 1fr); }
   .files-app .toolbar { padding-left: 76px; grid-row: 1; }
-  .places { flex-direction: row; grid-row: 2; padding: 5px; border-right: 0; border-bottom: 1px solid var(--rule); scrollbar-width: none; background: var(--raised); }
+  .places { flex-direction: row; grid-row: 2; padding: 5px; border-top: 0; border-bottom: 1px solid var(--rule); scrollbar-width: none; background: var(--raised); }
   .places small { display: none; }
   .places button { white-space: nowrap; padding: 7px 9px; }
   .places button:last-child { margin: 0; }
@@ -296,7 +297,8 @@ input[type=range] { padding: 0; border: 0; background: none; accent-color: var(-
 .proposal { max-height: 40vh; white-space: pre-wrap; margin: 0; }
 
 .places input[type=search] { padding: 5px 9px; margin-bottom: 8px; }
-.side-list { display: flex; flex-direction: column; gap: 1px; }
+.side-list { display: flex; flex-direction: column; gap: 1px; min-height: 0; overflow: auto; margin: -3px; padding: 3px; }
+.side-list > * { flex: none; }
 .side-list button { flex-direction: column; align-items: flex-start; gap: 0; padding: 7px 9px; }
 .side-list strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-list .empty { padding: 20px 0; }
