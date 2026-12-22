@@ -9,10 +9,19 @@
 <script type="module" src="/js/main.js"></script>
 </head>
 <body>
+<svg width="0" height="0" aria-hidden="true"><defs>
+<linearGradient id="g-files" x2="0" y2="1"><stop stop-color="#5cc8ff"/><stop offset="1" stop-color="#1474e8"/></linearGradient>
+<linearGradient id="g-editor" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#e4e4e8"/></linearGradient>
+<linearGradient id="g-settings" x2="0" y2="1"><stop stop-color="#a5a9b1"/><stop offset="1" stop-color="#5b5f68"/></linearGradient>
+<linearGradient id="g-viewer" x2="0" y2="1"><stop stop-color="#ffb357"/><stop offset="1" stop-color="#ee4f7b"/></linearGradient>
+<linearGradient id="g-bin" x2="0" y2="1"><stop stop-color="#f4f6f9" stop-opacity=".95"/><stop offset="1" stop-color="#b9c0cb" stop-opacity=".95"/></linearGradient>
+<linearGradient id="g-folder" x2="0" y2="1"><stop stop-color="#7fd0fb"/><stop offset="1" stop-color="#3fa4ec"/></linearGradient>
+</defs></svg>
 <canvas id="wallpaper" aria-hidden="true"></canvas>
 <main id="desktop" hidden></main>
 <div id="windows"></div>
-<nav id="taskbar" aria-label="Taskbar" hidden></nav>
+<nav id="menubar" aria-label="Menu bar" hidden></nav>
+<nav id="dock" aria-label="Dock" hidden></nav>
 <div id="toasts" role="status"></div>
 <noscript>This desktop needs JavaScript.</noscript>
 </body>

@@ -344,6 +344,9 @@ export class FolderView {
     else if (mod && k === 'c') this.setClipboard(false);
     else if (mod && k === 'x') this.setClipboard(true);
     else if (mod && k === 'v') paste(this.path);
+    else if (mod && k === 'backspace') this.trashChosen();
+    else if (mod && (k === 'o' || k === 'arrowdown')) this.open();
+    else if (mod && k === 'arrowup') { if (this.path && this.openDir.inPlace) this.openDir(dirname(this.path)); }
     else if (mod) return;
     else if (k === 'enter') this.open();
     else if (k === 'delete') this.trashChosen();
@@ -445,11 +448,12 @@ export function openFiles(start = '') {
 
   const back = iconButton('back', 'Back', () => step(-1));
   const fwd = iconButton('forward', 'Forward', () => step(1));
-  const up = iconButton('up', 'Up one folder', () => go(dirname(view.path)));
+  const heading = h('strong.heading', {});
   const crumbs = h('div.crumbs', {});
-  const status = h('footer.status', {});
+  const count = h('span', {});
+  const status = h('footer.status', {}, crumbs, count);
   const toggle = h('span', {});
-  const side = h('aside.places', {}, PLACES.map(([p, label, ic]) =>
+  const side = h('aside.places', {}, h('small', {}, 'Favourites'), PLACES.map(([p, label, ic]) =>
     h('button', { type: 'button', 'data-place': p, onclick: () => go(p) }, icon(ic), label)),
   h('button', { type: 'button', onclick: () => openTrash() }, icon('trash'), 'Trash'));
 
@@ -465,28 +469,27 @@ export function openFiles(start = '') {
     onUpdate: (v) => {
       const parts = v.path ? v.path.split('/') : [];
       crumbs.replaceChildren(h('button', { type: 'button', onclick: () => go('') }, 'Home'),
-        ...parts.flatMap((p, i) => [h('span', {}, '/'), h('button', { type: 'button', onclick: () => go(parts.slice(0, i + 1).join('/')) }, p)]));
+        ...parts.flatMap((p, i) => [h('span', {}, '›'), h('button', { type: 'button', onclick: () => go(parts.slice(0, i + 1).join('/')) }, p)]));
       crumbs.scrollLeft = crumbs.scrollWidth;
       back.disabled = at === 0;
       fwd.disabled = at === history.length - 1;
-      up.disabled = !v.path;
+      heading.textContent = parts.at(-1) ?? 'Home';
       for (const b of side.querySelectorAll('[data-place]')) b.classList.toggle('here', b.dataset.place === v.path);
       const sel = v.chosen();
       const size = sel.reduce((n, i) => n + i.size, 0);
-      status.textContent = sel.length ? `${sel.length} selected${size ? `, ${formatSize(size)}` : ''}`
+      count.textContent = sel.length ? `${sel.length} selected${size ? `, ${formatSize(size)}` : ''}`
         : v.items.length === 1 ? '1 item' : `${v.items.length} items`;
-      win?.setTitle(parts.at(-1) ?? 'Files');
+      win?.setTitle(parts.at(-1) ?? 'Home');
     },
   });
   setLayout(localStorage.getItem('layout') ?? 'grid');
 
+  const toolbar = h('div.toolbar', {}, back, fwd, heading,
+    iconButton('newfolder', 'New folder', () => newFolder(view.path)),
+    iconButton('upload', 'Upload files', () => pickFiles(view.path)), toggle);
   win = openWindow({
-    title: 'Files', pic: 'files', width: 860, height: 540, onClose: () => view.destroy(),
-    content: h('div.files-app', {},
-      h('div.toolbar', {}, back, fwd, up, crumbs,
-        iconButton('newfolder', 'New folder', () => newFolder(view.path)),
-        iconButton('upload', 'Upload files', () => pickFiles(view.path)), toggle),
-      side, view.el, status),
+    title: 'Home', app: 'files', width: 860, height: 540, onClose: () => view.destroy(),
+    handle: toolbar, content: h('div.files-app', {}, side, toolbar, view.el, status),
   });
   view.path = start;
   view.load(start);
@@ -529,7 +532,7 @@ export function openTrash() {
   };
   window.addEventListener('files-changed', load);
   trashWin = openWindow({
-    title: 'Trash', pic: 'trash', width: 620, height: 420,
+    title: 'Trash', app: 'trash', width: 620, height: 420,
     content: h('div.trash-app', {}, h('div.toolbar', {}, h('span.grow', {}, 'Items stay here until you empty the Trash.'), empty), body),
     onClose: () => { trashWin = null; window.removeEventListener('files-changed', load); },
   });

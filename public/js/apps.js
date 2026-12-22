@@ -12,7 +12,7 @@ export function openFile(item, siblings = []) {
   if (kind === 'image') return openImages(item, siblings.filter((s) => kindOf(s) === 'image'));
   if (kind === 'video' || kind === 'audio') return openMedia(item, kind);
   if (kind === 'pdf') {
-    return openWindow({ title: item.name, pic: 'pdf', width: 820, height: 900, content: h('iframe.pdf', { src: rawUrl(item.path), title: item.name }) });
+    return openWindow({ title: item.name, app: 'viewer', pic: 'pdf', width: 820, height: 900, content: h('iframe.pdf', { src: rawUrl(item.path), title: item.name }) });
   }
   return openUnknown(item);
 }
@@ -32,7 +32,7 @@ const cantShow = (item) => h('p.empty', {}, 'Your browser can’t show this file
 function openMedia(item, kind) {
   const stage = h('div.stage', {});
   stage.append(h(kind, { src: rawUrl(item.path), controls: true, autoplay: true, 'data-autofocus': '', onerror: () => stage.replaceChildren(cantShow(item)) }));
-  openWindow({ title: item.name, pic: kind, content: stage, width: kind === 'audio' ? 420 : 800, height: kind === 'audio' ? 180 : 500 });
+  openWindow({ title: item.name, app: 'viewer', pic: kind, content: stage, width: kind === 'audio' ? 420 : 800, height: kind === 'audio' ? 180 : 500 });
 }
 
 function openImages(item, all) {
@@ -54,7 +54,7 @@ function openImages(item, all) {
   });
   show(i);
   win = openWindow({
-    title: all[i].name, pic: 'image', width: 860, height: 620,
+    title: all[i].name, app: 'viewer', pic: 'image', width: 860, height: 620,
     content: h('div.viewer', {}, stage, all.length > 1 && h('div.viewer-bar', {},
       iconButton('back', 'Previous', () => show(i - 1)), count, iconButton('forward', 'Next', () => show(i + 1)))),
   });
@@ -146,7 +146,7 @@ export async function openEditor(item) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
   });
   const win = openWindow({
-    title: name(), pic: 'editor', width: 720, height: 520, content,
+    title: name(), app: 'editor', pic: 'text', width: 720, height: 520, content,
     canClose: async () => {
       if (box.value === saved) return true;
       const what = await confirmBox({

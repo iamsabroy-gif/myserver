@@ -1,8 +1,12 @@
-// Wallpapers are contour maps drawn from a random landscape. Each one also sets
-// the accent colour used across the desktop.
+// Wallpapers are drawn, not downloaded: soft waves, or contour maps of a random
+// landscape. Each one also sets the accent colour used across the desktop.
 import { rawUrl } from './api.js';
 
 export const WALLPAPERS = {
+  tide: {
+    name: 'Tide', accent: ['#0a66d8', '#4da0ff'], from: '#0b1f5c', to: '#3b1d6e',
+    waves: [['#1c4fc4', '#5a36c9'], ['#2f7bea', '#8a45d8'], ['#57a9f5', '#c457cf'], ['#8fcdf7', '#ee6fa6'], ['#ffd3a8', '#ff7d6b'], ['#ffb27a', '#e2477a']],
+  },
   fjord: { name: 'Fjord', from: '#1b4c59', to: '#0c2630', line: '#8cc4bf', accent: ['#17697a', '#6fc0c4'], seed: 11 },
   dune: { name: 'Dune', from: '#ecd6b0', to: '#d6a56c', line: '#8f5128', accent: ['#9c4a18', '#eba772'], seed: 5, light: true },
   moss: { name: 'Moss', from: '#5c6f44', to: '#28382a', line: '#c7d39b', accent: ['#4c6a2c', '#abc67d'], seed: 23 },
@@ -39,6 +43,25 @@ export function drawWallpaper(canvas, id, w, h) {
   g.addColorStop(1, p.to);
   c.fillStyle = g;
   c.fillRect(0, 0, w, h);
+
+  if (p.waves) {
+    p.waves.forEach(([a, b], n) => {
+      const y = (x) => h * (0.3 + n * 0.125 + 0.13 * Math.sin(x * (2.3 + n * 0.22) + n * 0.8 + 0.6) + 0.04 * Math.sin(x * 5.1 - n) - x * 0.12);
+      const wave = c.createLinearGradient(0, h * 0.2, w, h);
+      wave.addColorStop(0, a);
+      wave.addColorStop(1, b);
+      c.beginPath();
+      c.moveTo(0, h);
+      for (let i = 0; i <= 120; i++) c.lineTo((w * i) / 120, y(i / 120));
+      c.lineTo(w, h);
+      c.fillStyle = wave;
+      c.shadowColor = 'rgb(8 10 50 / .35)';
+      c.shadowBlur = h * 0.07 * dpr;
+      c.fill();
+    });
+    c.shadowColor = 'transparent';
+    return;
+  }
 
   const cell = Math.max(2, Math.min(w, h) / 130);
   const scale = Math.max(h, w / 1.8);
@@ -79,7 +102,7 @@ let current = {};
 
 /** settings: {theme: 'auto'|'light'|'dark', wallpaper: id, image: path or null} */
 export function applyLook(settings) {
-  const id = Object.hasOwn(WALLPAPERS, settings.wallpaper) ? settings.wallpaper : 'fjord';
+  const id = Object.hasOwn(WALLPAPERS, settings.wallpaper) ? settings.wallpaper : 'tide';
   current = { ...settings, wallpaper: id };
   const p = WALLPAPERS[id];
   const root = document.documentElement;

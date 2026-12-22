@@ -25,6 +25,7 @@ const LINE = {
   music: 'M9 18V5l10-2v13M9 18a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0zM19 16a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z',
   videos: 'M3 6h13v12H3zM16 10l5-3v10l-5-3', download: 'M12 4v12M7 11l5 5 5-5M4 20h16',
   power: 'M12 3v8M6.5 6.5a8 8 0 1011 0',
+  sidebar: 'M4 5h16v14H4zM10 5v14',
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6',
 };
 const svg = (body, viewBox = '0 0 24 24') => {
@@ -40,7 +41,7 @@ export const icon = (name) => {
 
 const page = (mark) =>
   `<path class="pg" d="M10 4h20l10 10v30H10z"/><path class="fold" d="M30 4v10h10z"/><g class="mark">${mark}</g>`;
-const app = (body) => `<rect class="app" x="4" y="4" width="40" height="40" rx="10"/><g class="glyph">${body}</g>`;
+const app = (id, body) => `<rect class="app" x="3" y="3" width="42" height="42" rx="10.5" fill="url(#g-${id})"/>${body}`;
 const PICTURES = {
   folder: '<path class="fback" d="M4 11q0-3 3-3h11l4 5h19q3 0 3 3v23q0 3-3 3H7q-3 0-3-3z"/><path class="ffront" d="M4 19h40v20q0 3-3 3H7q-3 0-3-3z"/>',
   text: page('<path d="M16 21h18M16 27h18M16 33h11"/>'),
@@ -50,10 +51,11 @@ const PICTURES = {
   pdf: page('<path d="M16 34c8-3 11-9 9-14-3 0-1 9 9 11-5-1-12 0-18 3z"/>'),
   archive: page('<path d="M25 18v3M25 24v3M25 30v6"/>'),
   other: page('<circle cx="19" cy="29" r="1"/><circle cx="25" cy="29" r="1"/><circle cx="31" cy="29" r="1"/>'),
-  files: app('<path d="M12 34V15h9l3 4h12v15z"/>'),
-  editor: app('<path d="M14 34l2-7 14-14 5 5-14 14zM27 16l5 5"/>'),
-  settings: app('<path d="M13 17h22M13 24h22M13 31h22"/><circle cx="29" cy="17" r="3"/><circle cx="19" cy="24" r="3"/><circle cx="31" cy="31" r="3"/>'),
-  trash: app('<path d="M13 16h22M20 16v-4h8v4M16 16l1 20h14l1-20M22 21v10M26 21v10"/>'),
+  files: app('files', '<path d="M11 33V16q0-2 2-2h7l3 3h12q2 0 2 2v14q0 2-2 2H13q-2 0-2-2z" fill="#fff" fill-opacity=".45"/><path d="M11 22h26v11q0 2-2 2H13q-2 0-2-2z" fill="#fff"/>'),
+  editor: app('editor', '<path d="M3 13.500a10.500 10.500 0 0110.500-10.500h21A10.500 10.500 0 0145 13.500z" fill="#ffc928"/><path d="M11 21h26M11 28h26M11 35h15" fill="none" stroke="#a9acb5" stroke-width="2" stroke-linecap="round"/>'),
+  settings: app('settings', '<path d="M12 17h24M12 24h24M12 31h24" stroke="#fff" stroke-opacity=".55" stroke-width="2.5" stroke-linecap="round"/><g fill="#fff"><circle cx="30" cy="17" r="3.600"/><circle cx="18" cy="24" r="3.600"/><circle cx="32" cy="31" r="3.600"/></g>'),
+  viewer: app('viewer', '<circle cx="32" cy="17" r="4" fill="#fff"/><path d="M9 36l10-14 7 9 4-4 9 9z" fill="#fff"/>'),
+  trash: '<path d="M10 12h28l-3 30q-.3 2-2 2H15q-1.700 0-2-2z" fill="url(#g-bin)"/><path d="M17 19l1.500 18M24 19v18M31 19l-1.500 18" fill="none" stroke="#7b8493" stroke-width="1.600" stroke-linecap="round"/><rect x="8" y="8" width="32" height="5" rx="2.500" fill="#e9edf2" stroke="#929aa8"/><path d="M19 8q0-3 2.500-3h5q2.500 0 2.500 3" fill="none" stroke="#929aa8" stroke-width="1.600"/>',
 };
 export const picture = (name) => {
   const s = svg(PICTURES[name], '0 0 48 48');
@@ -124,21 +126,29 @@ export const promptBox = ({ title, value = '', button, selectStem = false }) =>
   });
 
 let closeMenu = () => {};
+let openAnchor = null;
+export const dismissMenu = () => closeMenu();
+/** The menu bar button whose menu is showing, if any. */
+export const menuAnchor = () => openAnchor;
 /** items: {label, run, danger, disabled} or null for a divider */
-export function menu(x, y, items) {
+export function menu(x, y, items, anchor = null) {
   closeMenu();
+  openAnchor = anchor;
   const before = document.activeElement;
   const el = h('div.menu', { role: 'menu', tabIndex: -1 }, items.map((it) =>
     it ? h('button', {
       type: 'button', role: 'menuitem', disabled: it.disabled, className: it.danger ? 'danger' : '',
       onclick: () => { closeMenu(); it.run(); },
     }, it.label) : h('hr')));
-  const outside = (e) => { if (!el.contains(e.target)) closeMenu(); };
+  const outside = (e) => { if (!el.contains(e.target) && !anchor?.contains(e.target)) closeMenu(); };
+  anchor?.setAttribute('aria-expanded', 'true');
   closeMenu = () => {
     el.remove();
     document.removeEventListener('pointerdown', outside, true);
     window.removeEventListener('blur', closeMenu);
     closeMenu = () => {};
+    openAnchor = null;
+    anchor?.setAttribute('aria-expanded', 'false');
     before?.focus?.({ preventScroll: true });
   };
   el.addEventListener('contextmenu', (e) => e.preventDefault());

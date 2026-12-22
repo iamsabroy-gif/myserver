@@ -1,14 +1,19 @@
-// Window manager: dragging, resizing, snapping, stacking and the taskbar list.
-import { h, icon, picture } from './ui.js';
+// Window manager: dragging, resizing, snapping, stacking and minimising.
+// Sends 'windows-changed' whenever the Dock or menu bar may need repainting.
+import { h } from './ui.js';
 
 const layer = document.getElementById('windows');
 const wins = [];
 let z = 1;
 let active = null;
-export const taskList = h('div.tasks', {});
+export const windows = () => [...wins];
+export const activeWindow = () => active;
+const changed = () => window.dispatchEvent(new Event('windows-changed'));
 
 const small = () => matchMedia('(max-width: 700px)').matches;
-const area = () => ({ w: layer.clientWidth, h: layer.clientHeight });
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const DOCK = 84; // kept clear below new and docked windows
+const area = () => ({ w: layer.clientWidth, h: layer.clientHeight - (small() ? 0 : DOCK) });
 
 function drag(e, onMove, onEnd = () => {}) {
   if (e.button !== 0) return;
@@ -27,7 +32,7 @@ function drag(e, onMove, onEnd = () => {}) {
 const preview = h('div.snap-preview', { hidden: true });
 layer.append(preview);
 
-export function openWindow({ title, pic, content, width = 760, height = 500, canClose, onClose }) {
+export function openWindow({ title, app, pic = app, content, width = 760, height = 500, handle, canClose, onClose }) {
   const a = area();
   const n = wins.length % 6;
   const rect = {
@@ -39,14 +44,14 @@ export function openWindow({ title, pic, content, width = 760, height = 500, can
 
   const titleEl = h('span.title', {}, title);
   const btn = (name, label, onclick) =>
-    h('button.win-btn', { type: 'button', title: label, 'aria-label': label, onclick, className: `win-btn ${name}` }, icon(name));
-  const bar = h('header.titlebar', {}, picture(pic), titleEl,
+    h('button', { type: 'button', title: label, 'aria-label': label, onclick, className: `light ${name}` });
+  // A window with its own toolbar (handle) is dragged by that, with the buttons laid over its corner.
+  const bar = h('header.titlebar', {}, h('div.lights', {},
+    btn('close', 'Close', () => win.close()),
     btn('min', 'Minimise', () => win.minimise()),
-    btn('max', 'Maximise', () => win.setMode(mode ? null : 'max')),
-    btn('close', 'Close', () => win.close()));
+    btn('max', 'Zoom', () => win.toggleZoom())), !handle && titleEl);
   const el = h('section.window', { tabIndex: -1, 'aria-label': title }, bar, h('div.body', {}, content));
-  const task = h('button.task', { type: 'button', title, onclick: () => (win === active ? win.minimise() : win.focus()) },
-    picture(pic), h('span', {}, title));
+  el.classList.toggle('unified', !!handle);
 
   function place() {
     const { w, h: ah } = area();
@@ -57,8 +62,16 @@ export function openWindow({ title, pic, content, width = 760, height = 500, can
     Object.assign(el.style, { left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px` });
   }
 
+  let motion = null;
+  const slide = (up) => {
+    if (calm.matches) return null;
+    const away = { transform: `translate(${innerWidth / 2 - el.offsetLeft - el.offsetWidth / 2}px, ${innerHeight - el.offsetTop - el.offsetHeight / 2}px) scale(.08)`, opacity: 0 };
+    const here = { transform: 'none', opacity: 1 };
+    return el.animate(up ? [away, here] : [here, away], { duration: 260, easing: 'cubic-bezier(.3, 0, .2, 1)' });
+  };
+
   const win = {
-    el,
+    el, app, pic, title, minimised: false,
     place() {
       const { w, h: ah } = area();
       rect.x = Math.max(80 - rect.w, Math.min(rect.x, w - 80));
@@ -66,47 +79,59 @@ export function openWindow({ title, pic, content, width = 760, height = 500, can
       place();
     },
     setMode(m) { mode = m; place(); },
+    toggleZoom() { win.setMode(mode ? null : 'max'); },
     setTitle(t) {
-      titleEl.textContent = t;
-      task.lastChild.textContent = t;
-      task.title = t;
+      if (t === win.title) return;
+      win.title = titleEl.textContent = t;
       el.setAttribute('aria-label', t);
+      changed();
     },
     focus() {
-      el.hidden = false;
+      const wasMinimised = win.minimised;
+      win.minimised = el.hidden = false;
+      motion?.cancel();
+      if (wasMinimised) motion = slide(true);
       el.style.zIndex = ++z;
       if (active !== win) {
         active = win;
         wins.forEach((x) => x.paint());
+        changed();
       }
       if (!el.contains(document.activeElement)) (el.querySelector('[data-autofocus]') ?? el).focus({ preventScroll: true });
     },
     paint() {
       el.classList.toggle('active', win === active);
-      task.classList.toggle('active', win === active);
-      task.setAttribute('aria-pressed', win === active);
     },
-    minimise() { el.hidden = true; win.blur(); },
+    minimise() {
+      win.minimised = true;
+      motion?.cancel();
+      motion = slide(false);
+      const hide = () => { if (win.minimised) el.hidden = true; };
+      motion ? motion.finished.then(hide, () => {}) : hide();
+      win.blur();
+    },
     blur() {
       active = null;
-      const next = wins.filter((x) => x !== win && !x.el.hidden).sort((p, r) => r.el.style.zIndex - p.el.style.zIndex)[0];
+      const next = wins.filter((x) => x !== win && !x.minimised).sort((p, r) => r.el.style.zIndex - p.el.style.zIndex)[0];
       if (next) next.focus();
       else wins.forEach((x) => x.paint());
+      changed();
     },
     async close() {
       if (canClose && !(await canClose())) return;
       if (!wins.includes(win)) return;
       wins.splice(wins.indexOf(win), 1);
       el.remove();
-      task.remove();
       onClose?.();
       win.blur();
     },
   };
 
   el.addEventListener('pointerdown', () => win.focus(), true);
-  bar.addEventListener('dblclick', (e) => !e.target.closest('button') && win.setMode(mode ? null : 'max'));
-  bar.addEventListener('pointerdown', (e) => {
+  const grab = handle ?? bar;
+  grab.classList.add('grab');
+  grab.addEventListener('dblclick', (e) => !e.target.closest('button') && win.toggleZoom());
+  grab.addEventListener('pointerdown', (e) => {
     if (e.target.closest('button') || small()) return;
     const sx = e.clientX, sy = e.clientY;
     let grabX = sx - el.offsetLeft;
@@ -124,7 +149,7 @@ export function openWindow({ title, pic, content, width = 760, height = 500, can
       rect.y = m.clientY - grabY;
       win.place();
       const a = area();
-      snap = m.clientX < 8 ? 'left' : m.clientX > a.w - 8 ? 'right' : m.clientY < 4 ? 'max' : null;
+      snap = m.clientX < 8 ? 'left' : m.clientX > a.w - 8 ? 'right' : m.clientY < layer.offsetTop ? 'max' : null;
       preview.hidden = !snap;
       preview.className = `snap-preview ${snap}`;
     }, () => {
@@ -138,7 +163,7 @@ export function openWindow({ title, pic, content, width = 760, height = 500, can
     grip.addEventListener('pointerdown', (e) => {
       const s = { x: e.clientX, y: e.clientY, r: { ...rect } };
       drag(e, (m) => {
-        const dx = m.clientX - s.x, dy = Math.max(m.clientY, 0) - s.y;
+        const dx = m.clientX - s.x, dy = Math.max(m.clientY, layer.offsetTop) - s.y;
         if (dir.includes('e')) rect.w = Math.max(280, s.r.w + dx);
         if (dir.includes('s')) rect.h = Math.max(180, s.r.h + dy);
         if (dir.includes('w')) { rect.w = Math.max(280, s.r.w - dx); rect.x = s.r.x + s.r.w - rect.w; }
@@ -151,7 +176,6 @@ export function openWindow({ title, pic, content, width = 760, height = 500, can
 
   wins.push(win);
   layer.append(el);
-  taskList.append(task);
   win.place();
   win.focus();
   return win;

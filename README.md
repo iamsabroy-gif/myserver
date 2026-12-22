@@ -73,11 +73,12 @@ There are no npm packages and no build step. The server is plain Node.js, the br
 - `server/files.js`: all file access, including the checks that keep it inside `data/files`
 - `server/store.js`: SQLite storage
 - `server/app.js`: HTTP routes, sign-in and security headers
-- `public/js/wm.js`: windows and taskbar
+- `public/js/wm.js`: windows
+- `public/js/shell.js`: menu bar and Dock
 - `public/js/files.js`: file manager and Trash
 - `public/js/apps.js`: editor and viewers
 
-To add an app, write a function that calls `openWindow({ title, pic, content })` and list it in
-`APPS` in `public/js/main.js`.
+To add an app, write a function that calls `openWindow({ title, app, content })`, list it in
+`APPS` in `public/js/main.js`, and draw an icon with the same id in `PICTURES` in `public/js/ui.js`.
 
 Run the server tests with `npm test`.

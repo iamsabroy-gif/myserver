@@ -1,16 +1,18 @@
 import { api, dirname, kindOf } from './api.js';
-import { h, icon, picture, iconButton, attempt } from './ui.js';
-import { taskList } from './wm.js';
+import { h, picture, attempt } from './ui.js';
+import { startShell } from './shell.js';
 import { applyLook } from './wallpaper.js';
 import { FolderView, openFiles, openTrash } from './files.js';
 import { openEditor, openFile } from './apps.js';
 import { openSettings } from './settings.js';
 
 const APPS = [
-  { name: 'Files', pic: 'files', run: () => openFiles() },
-  { name: 'Text editor', pic: 'editor', run: () => openEditor() },
-  { name: 'Settings', pic: 'settings', run: openSettings },
-  { name: 'Trash', pic: 'trash', run: openTrash },
+  { id: 'files', name: 'Files', run: () => openFiles() },
+  { id: 'editor', name: 'Text Editor', run: () => openEditor() },
+  { id: 'settings', name: 'Settings', run: openSettings },
+  // Listed in the Dock only while a file is open in it.
+  { id: 'viewer', name: 'Viewer', hidden: true },
+  { id: 'trash', name: 'Trash', run: openTrash },
 ];
 
 let look = {};
@@ -18,7 +20,6 @@ try { look = JSON.parse(localStorage.getItem('look')) ?? {}; } catch { /* start 
 applyLook(look);
 
 const desktop = document.getElementById('desktop');
-const taskbar = document.getElementById('taskbar');
 let started = false;
 let signingIn = false;
 
@@ -28,45 +29,37 @@ async function start() {
   started = true;
   const view = new FolderView({ openDir: (p) => openFiles(p) });
   view.el.setAttribute('aria-label', 'Desktop');
-  desktop.append(
-    h('div.shortcuts', {}, APPS.map((a) => h('button.item', { type: 'button', onclick: a.run }, h('span.pic-box', {}, picture(a.pic)), h('span.name', {}, a.name)))),
-    view.el);
+  desktop.append(view.el);
   view.path = 'Desktop';
   view.load('Desktop');
   // A file dropped where nothing accepts it would otherwise replace the whole page.
   for (const t of ['dragover', 'drop']) window.addEventListener(t, (e) => e.preventDefault());
 
-  const clock = h('time.clock', {});
-  const tick = () => {
-    const d = new Date();
-    clock.textContent = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-    clock.title = d.toLocaleDateString([], { dateStyle: 'full' });
-  };
-  tick();
-  setInterval(tick, 5000);
-  taskbar.append(launcher(), taskList, clock);
-  desktop.hidden = taskbar.hidden = false;
+  startShell(APPS, spotlight());
+  desktop.hidden = false;
 }
 
-function launcher() {
+/** The search panel. Returns a function that opens or closes it. */
+function spotlight() {
   const input = h('input', { type: 'search', placeholder: 'Search apps and files', 'aria-label': 'Search apps and files', autocomplete: 'off' });
   const results = h('div.results', {});
-  const panel = h('div.launcher', { hidden: true }, input, results, h('div.launcher-foot', {},
-    h('button', { type: 'button', onclick: async () => { if (await attempt(() => api.post('/api/logout'))) location.reload(); } }, icon('power'), 'Sign out')));
-  const btn = iconButton('search', 'Open an app or search', () => show(panel.hidden), { 'aria-expanded': 'false' });
-  btn.classList.add('launch');
-
-  const show = (on) => {
+  const panel = h('div.spotlight', { hidden: true, role: 'dialog', 'aria-label': 'Search' }, input, results);
+  let before;
+  const show = (on = panel.hidden) => {
+    if (on === !panel.hidden) return;
     panel.hidden = !on;
-    btn.setAttribute('aria-expanded', on);
-    if (on) { input.value = ''; search(); input.focus(); }
+    if (on) {
+      before = document.activeElement;
+      input.value = '';
+      search();
+      input.focus();
+    } else before?.focus?.({ preventScroll: true });
   };
   const row = (pic, name, sub, run) => h('button', { type: 'button', onclick: () => { show(false); run(); } }, picture(pic), h('span', {}, name, sub && h('small', {}, sub)));
   let timer, ticket;
   const search = () => {
     const text = input.value.trim().toLowerCase();
-    const apps = APPS.filter((a) => a.name.toLowerCase().includes(text)).map((a) => row(a.pic, a.name, null, a.run));
-    results.replaceChildren(...apps);
+    results.replaceChildren(...APPS.filter((a) => a.run && a.name.toLowerCase().includes(text)).map((a) => row(a.id, a.name, null, a.run)));
     clearTimeout(timer);
     const mine = (ticket = {});
     if (!text) return;
@@ -81,7 +74,7 @@ function launcher() {
   panel.addEventListener('keydown', (e) => {
     const all = [input, ...results.querySelectorAll('button')];
     const i = all.indexOf(document.activeElement);
-    if (e.key === 'Escape') { show(false); btn.focus(); }
+    if (e.key === 'Escape') show(false);
     else if (e.key === 'ArrowDown') all[Math.min(i + 1, all.length - 1)].focus();
     else if (e.key === 'ArrowUp') all[Math.max(i - 1, 0)].focus();
     else if (e.key === 'Enter' && i === 0) all[1]?.click();
@@ -89,9 +82,13 @@ function launcher() {
     e.preventDefault();
   });
   document.addEventListener('pointerdown', (e) => {
-    if (!panel.hidden && !panel.contains(e.target) && !btn.contains(e.target)) show(false);
+    if (!panel.hidden && !panel.contains(e.target) && !e.target.closest('.search-btn')) show(false);
   }, true);
-  return h('div.launch-wrap', {}, btn, panel);
+  window.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && !document.querySelector('dialog[open]')) { e.preventDefault(); show(); }
+  });
+  document.body.append(panel);
+  return show;
 }
 
 function signIn(needsSetup) {
@@ -124,7 +121,9 @@ function signIn(needsSetup) {
         button.disabled = false;
       }
     },
-  }, h('h1', {}, needsSetup ? 'Set up your server' : 'Welcome back'),
+  }, h('div.big-clock', {}, new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })),
+  h('img.avatar', { src: '/favicon.svg', alt: '' }),
+  h('h1', {}, needsSetup ? 'Set up your server' : 'Welcome back'),
   needsSetup && h('p', {}, 'Copy the setup code from the server’s log. It proves this server is yours.'),
   h('input', { type: 'text', autocomplete: 'username', value: 'me', hidden: true }),
   code, password, error, button));

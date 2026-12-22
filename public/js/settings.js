@@ -50,7 +50,7 @@ export function openSettings() {
   }, h('input', { type: 'text', autocomplete: 'username', value: 'me', hidden: true }), current, next, h('button', {}, 'Change password'));
 
   win = openWindow({
-    title: 'Settings', pic: 'settings', width: 600, height: 620,
+    title: 'Settings', app: 'settings', width: 600, height: 620,
     onClose: () => { win = null; window.removeEventListener('look-changed', paint); },
     content: h('div.settings', {},
       h('h2', {}, 'Wallpaper'), h('p', {}, 'Each one brings its own accent colour. To use a photo, right-click it in Files and choose “Use as wallpaper”.'), walls,
