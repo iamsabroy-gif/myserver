@@ -61,6 +61,7 @@ export function openStore(file) {
 
   const store = {
     get, set,
+    remove: (key) => q.del.run(key),
     hasPassword: () => get('password') !== null,
 
     // One-time code, printed in the server log, that proves whoever sets the password owns the server.
@@ -86,7 +87,7 @@ export function openStore(file) {
       return timingSafeEqual(hash, await scrypt(password, salt, 32, SCRYPT));
     },
     resetPassword() {
-      q.del.run('password');
+      for (const k of ['password', 'twofactor', 'trusted']) q.del.run(k);
       q.del.run('setup_code');
       q.endAll.run();
     },
@@ -154,7 +155,7 @@ export function openStore(file) {
     copyTo(file) {
       db.prepare('VACUUM INTO ?').run(file);
       const copy = new DatabaseSync(file);
-      copy.exec("DELETE FROM sessions; DELETE FROM kv WHERE key = 'ai_key'; VACUUM;");
+      copy.exec("DELETE FROM sessions; DELETE FROM kv WHERE key IN ('ai_key', 'trusted'); VACUUM;");
       copy.close();
     },
     close: () => db.close(),

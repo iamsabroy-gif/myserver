@@ -9,10 +9,10 @@
 //   sound       sound, alertVolume                     lock    lockAfter, lockMessage, saver, saverAfter
 //   power       serverAwake, hideBattery               input   oneClick, titleClick, spelling
 //   region      locale, clock24, clockSeconds, clockNoDate, weekStart
-//   startup     startup                                storage trashDays
+//   startup     startup, reopen                                storage trashDays
 // Settings kept in the browser are listed in prefs.js.
 import { api, formatSize, formatDate, dirname, filesChanged, kindOf } from './api.js';
-import { h, icon, attempt, toast, confirmBox } from './ui.js';
+import { h, icon, attempt, toast, confirmBox, dialog } from './ui.js';
 import { openWindow, windows } from './wm.js';
 import { WALLPAPERS, ACCENTS, currentLook, applyLook, drawWallpaper } from './wallpaper.js';
 import { saveLook, saveDevice, deviceLook, resetDevice, avatar } from './prefs.js';
@@ -24,6 +24,7 @@ import { installedApps, loadApps, packages, openStore, ASKS } from './store.js';
 import { openFiles, openTrash } from './files.js';
 import { unsaved } from './apps.js';
 import { REMINDERS } from './calendar.js';
+import { drawQr } from './qr.js';
 
 // ---- building blocks. Controls register here to be repainted when anything changes.
 let live = [];
@@ -113,7 +114,7 @@ function account() {
   return [
     h('div.me', {}, pic, h('div', {}, button('Choose picture…', () => pick.click()), ' ', remove), pick),
     group(null, words('Your name', 'Shown on the lock screen', 'name', 'Not set', 60), words('Server name', 'Shown in the browser tab', 'serverName', 'myserver', 60)),
-    group('Password', h('div.row', {}, form)), devices,
+    group('Password', h('div.row', {}, form)), twoFactor(drawDevices), devices,
     button('Sign Out', signOut),
   ];
 }
@@ -260,7 +261,7 @@ function power() {
 const apple = /Mac|iPhone|iPad/.test(navigator.platform);
 const cmd = apple ? '⌘' : 'Ctrl', alt = apple ? '⌥' : 'Alt';
 const KEYS = [
-  ['Search apps, files and settings', [cmd, 'K']], ['Lock the screen', [apple ? '⌃' : 'Ctrl', alt, 'L']], ['Open what’s selected', ['Enter']], ['Rename', ['F2']], ['Copy, cut, paste', [cmd, 'C / X / V']],
+  ['Search apps, files and settings', [cmd, 'K']], ['Lock the screen', [apple ? '⌃' : 'Ctrl', alt, 'L']], ['Open what’s selected', ['Enter']], ['Quick Look', ['Space']], ['Rename', ['F2']], ['Copy, cut, paste', [cmd, 'C / X / V']],
   ['Select everything', [cmd, 'A']], ['Move to Trash', [apple ? '⌫' : 'Delete']], ['Save in Text Editor and Notes', [cmd, 'S']], ['Bold, italic in Notes', [cmd, 'B / I']], ['Next or previous picture', ['← →']],
 ];
 const input = () => [
@@ -290,8 +291,8 @@ function region() {
 function startup() {
   const on = () => currentLook().startup ?? [];
   return [
-    h('p.note', {}, 'Open these when you sign in or reload the page:'),
-    group(null, ...ALL().map((a) => toggle(a.name, null, () => on().includes(a.id), (yes) => saveLook({ startup: yes ? [...on(), a.id] : on().filter((i) => i !== a.id) })))),
+    group(null, toggle('Reopen windows from last time', 'After reloading the page or restarting the server. Each device remembers its own', look('reopen', true), set('reopen'))),
+    group('Always open', ...ALL().map((a) => toggle(a.name, null, () => on().includes(a.id), (yes) => saveLook({ startup: yes ? [...on(), a.id] : on().filter((i) => i !== a.id) })))),
   ];
 }
 const ALL = () => [['files', 'Files'], ['notes', 'Notes'], ['photos', 'Photos'], ['music', 'Music'], ['calendar', 'Calendar'], ['tasks', 'Tasks'], ['bookmarks', 'Bookmarks'], ['assistant', 'Assistant']].map(([id, name]) => ({ id, name }))
@@ -350,13 +351,120 @@ function storage() {
   }))];
 }
 
-const backup = () => [
-  group(null, row('Download a backup', 'One .tar file with your files, Trash, notes, calendar, tasks, bookmarks, apps and settings', h('a.button', { href: '/api/system/backup', download: '' }, 'Download'))),
-  note('Keep it private, and on another disk than the server’s. It leaves out your AI key and signed-in devices.'),
-  group('To restore', h('div.row.wide', {}, h('ol', {}, h('li', {}, 'Stop the server.'), h('li', {}, 'In the server’s folder, rename “data” to “data-old” so nothing is mixed up.'),
-    h('li', {}, 'Unpack the backup there: ', h('code', {}, 'tar -xf myserver-backup-….tar')), h('li', {}, 'Start the server and sign in with the password from that time.')))),
-  note('There are no automatic backups, so make one now and then.'),
-];
+function backup() {
+  const box = h('div', {});
+  const draw = (s) => {
+    // Kept on its own on the server, so it's read and saved here rather than with the other settings.
+    const put = async (change) => {
+      const next = await attempt(() => api.put('/api/system/backups', { every: s.every, keep: s.keep, dir: s.dir, ...change }));
+      draw(next ?? s);
+      if (next?.running) setTimeout(load, 2500);
+    };
+    const dir = h('input', { 'aria-label': 'Backup folder', placeholder: s.folder, value: s.dir, spellcheck: false, onchange: () => put({ dir: dir.value }) });
+    const now = button(s.running ? 'Backing up…' : 'Back up now', async () => {
+      now.disabled = true;
+      now.textContent = 'Backing up…';
+      const r = await attempt(() => api.post('/api/system/backups'));
+      r ? draw(r) : load();
+      if (r) toast('Backup made');
+    }, 'primary');
+    now.disabled = s.running;
+    live = [];
+    box.replaceChildren(
+      group('Automatic backups',
+        choose('Make a backup', 'Runs whenever the server is on and it’s time', [[0, 'Never'], [1, 'Every day'], [7, 'Every week']], () => s.every, (every) => put({ every })),
+        choose('Keep', 'Older automatic backups are deleted', [3, 7, 14, 30].map((n) => [n, `The last ${n}`]), () => s.keep, (keep) => put({ keep })),
+        row('Folder on the server', s.dir ? 'Clear this to go back to the standard folder' : 'Better: a folder on another drive, such as /Volumes/My Drive/Backups', dir),
+        row(s.last ? `Last backup ${formatDate(s.last)}` : 'No automatic backup yet', s.error, now)),
+      ...(s.dir ? [] : [note('The standard folder is on the same disk as your files. It helps if you delete something by mistake, but not if that disk breaks.')]),
+      ...(s.list.length ? [group('Backups in that folder', ...s.list.map((b) => row(formatDate(b.made), b.name, h('span.fact', {}, formatSize(b.size)))))] : []));
+  };
+  const load = async () => { const s = await attempt(() => api.get('/api/system/backups')); if (s) draw(s); };
+  load();
+  return [
+    box,
+    group('By hand', row('Download a backup', 'One .tar file with your files, Trash, notes, calendar, tasks, bookmarks, apps and settings', h('a.button', { href: '/api/system/backup', download: '' }, 'Download'))),
+    note('Keep backups private: anyone who has one can read your files. They leave out your AI key and signed-in devices.'),
+    group('To restore', h('div.row.wide', {}, h('ol', {}, h('li', {}, 'Stop the server.'), h('li', {}, 'In the server’s folder, rename “data” to “data-old” so nothing is mixed up.'),
+      h('li', {}, 'Unpack the backup there: ', h('code', {}, 'tar -xf the-backup.tar')), h('li', {}, 'Start the server and sign in with the password from that time.')))),
+  ];
+}
+
+/** Turning on the second sign-in step: password, QR code, then recovery codes. */
+async function setUpTwoFactor(password) {
+  const s = await attempt(() => api.post('/api/2fa', { action: 'start', password }));
+  if (!s) return;
+  const name = encodeURIComponent((currentLook().serverName || 'myserver').slice(0, 30));
+  const uri = `otpauth://totp/${name}:me?secret=${s.secret}&issuer=${name}`;
+  const codes = await dialog((done) => {
+    const code = h('input', { required: true, autofocus: true, autocomplete: 'one-time-code', inputMode: 'numeric', maxLength: 7, placeholder: '6 digits', 'aria-label': 'Code from the app' });
+    const error = h('p.error', { role: 'alert' });
+    const canvas = h('canvas.qr', { role: 'img', 'aria-label': 'QR code' });
+    try { drawQr(canvas, uri); } catch { canvas.hidden = true; }
+    return h('form.two', {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        try { done((await api.post('/api/2fa', { action: 'enable', code: code.value })).codes); } catch (err) { error.textContent = err.message; code.select(); }
+      },
+    }, h('h2', {}, 'Connect your authenticator app'),
+    h('p', {}, 'Scan this with an app such as Google Authenticator, 1Password or Apple Passwords. On the phone itself, ', h('a', { href: uri }, 'tap here'), ' instead.'),
+    canvas, h('p', {}, 'Or type this key: ', h('code', {}, s.secret.match(/.{4}/g).join(' '))),
+    code, error, h('div.actions', {}, h('button', { type: 'button', onclick: () => done(null) }, 'Cancel'), h('button.primary', {}, 'Turn on')));
+  });
+  if (!codes) return;
+  // Escape would lose them for good, so it only brings this back.
+  while (!(await dialog((done) => {
+    const text = `Recovery codes for ${currentLook().serverName || 'myserver'}. Each works once.\n\n${codes.join('\n')}\n`;
+    const saved = h('input', { type: 'checkbox', onchange: () => { finish.disabled = !saved.checked; } });
+    const finish = h('button.primary', { type: 'button', disabled: true, onclick: () => done(true) }, 'Done');
+    return h('div', {}, h('h2', {}, 'Save your recovery codes'),
+      h('p', {}, 'Two-factor sign-in is on. If you lose your phone, each of these lets you sign in once. They won’t be shown again.'),
+      h('pre.codes', {}, codes.join('\n')),
+      h('button', { type: 'button', onclick: () => h('a', { href: URL.createObjectURL(new Blob([text])), download: 'recovery-codes.txt' }).click() }, 'Download'),
+      h('label.check', {}, saved, 'I’ve saved them somewhere other than this server'), h('div.actions', {}, finish));
+  }))) { /* again */ }
+}
+const askPassword = (title, label) => dialog((done) => {
+  const p = h('input', { type: 'password', required: true, autocomplete: 'current-password', 'aria-label': 'Your password', placeholder: 'Your password' });
+  return h('form', { onsubmit: (e) => { e.preventDefault(); done(p.value); } }, h('h2', {}, title), p,
+    h('div.actions', {}, h('button', { type: 'button', onclick: () => done(null) }, 'Cancel'), h('button.primary', {}, label)));
+});
+function twoFactor(changed) {
+  const box = h('div', {});
+  const load = async () => {
+    const s = await attempt(() => api.get('/api/2fa'));
+    if (!s) return;
+    box.replaceChildren(group('Two-factor sign-in',
+      row(s.on ? 'On' : 'Off', s.on ? `New devices need a code from your authenticator app. ${s.codesLeft} of 10 recovery codes left` : 'Ask for a code from your phone as well as your password. Do this if the server can be reached from outside your home',
+        s.on ? button('Turn off…', async () => {
+          const password = await askPassword('Turn off two-factor sign-in?', 'Turn Off');
+          if (password && await attempt(() => api.post('/api/2fa', { action: 'disable', password }))) load();
+        }, 'danger') : button('Turn on…', async () => {
+          const password = await askPassword('Turn on two-factor sign-in', 'Continue');
+          if (!password) return;
+          await setUpTwoFactor(password);
+          load();
+          changed();
+        }))));
+  };
+  load();
+  return box;
+}
+
+let askInstall = null; // the browser's own prompt, if it offers one
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); askInstall = e; refresh(); });
+window.addEventListener('appinstalled', () => { askInstall = null; refresh(); });
+function install() {
+  const inApp = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const b = button('Install…', async () => { const e = askInstall; askInstall = null; await e.prompt(); refresh(); }, 'primary');
+  return [
+    group(null, row('This device', inApp ? 'You’re using it as an app now' : 'Gives the server its own icon and window, without the browser’s bars', bind(b, () => { b.hidden = !askInstall; }))),
+    group('Or do it yourself', row('Mac, Safari', 'File menu → Add to Dock'), row('Mac, Windows or Linux, Chrome or Edge', 'The install icon at the end of the address bar, or the ⋮ menu → Cast, save and share → Install'),
+      row('iPhone and iPad, Safari', 'Share button → Add to Home Screen'), row('Android, Chrome', '⋮ menu → Add to Home screen')),
+    !window.isSecureContext && note('This connection isn’t encrypted, so Chrome and Edge won’t offer to install it. Use an HTTPS address, for example through Tailscale; see “Reaching it from other devices” in the README.'),
+    note('The app is only a window onto your server, so it needs a connection to it. You sign in once more the first time.'),
+  ];
+}
 
 function updates() {
   const out = h('div', {});
@@ -415,7 +523,7 @@ function about() {
 }
 
 export const PANES = [
-  { id: 'account', name: 'Account', icon: 'person', build: account, words: 'user name picture avatar password devices sessions sign out login' },
+  { id: 'account', name: 'Account', icon: 'person', build: account, words: 'user name picture avatar password devices sessions sign out login two-factor 2fa authenticator security code' },
   { id: 'network', name: 'Network', icon: 'network', build: network, words: 'wifi wi-fi internet bluetooth vpn address ip https connection' },
   { id: 'notices', name: 'Notifications', icon: 'bell', build: notices, words: 'do not disturb focus reminders alerts quiet' },
   { id: 'sound', name: 'Sound', icon: 'sound', build: sound, words: 'volume mute audio alert speaker' },
@@ -427,10 +535,11 @@ export const PANES = [
   { id: 'power', name: 'Battery & Power', icon: 'battery', build: power, words: 'sleep awake restart shut down energy' },
   { id: 'input', name: 'Keyboard & Mouse', icon: 'keyboard', build: input, words: 'shortcuts trackpad click spelling typing keys' },
   { id: 'region', name: 'Date & Region', icon: 'clock', build: region, words: 'time clock language format 24-hour week seconds timezone' },
-  { id: 'startup', name: 'Startup Apps', icon: 'start', build: startup, words: 'login items open automatically' },
+  { id: 'startup', name: 'Startup Apps', icon: 'start', build: startup, words: 'login items open automatically reopen windows restore' },
   { id: 'privacy', name: 'Privacy & Security', icon: 'shield', build: privacy, words: 'permissions apps api key terminal' },
   { id: 'storage', name: 'Storage', icon: 'disk', build: storage, words: 'disk space trash biggest files' },
-  { id: 'backup', name: 'Backup', icon: 'backup', build: backup, words: 'restore export time machine' },
+  { id: 'backup', name: 'Backup', icon: 'backup', build: backup, words: 'restore export time machine automatic schedule' },
+  { id: 'install', name: 'Use as an App', icon: 'dock', build: install, words: 'install pwa home screen dock standalone phone icon' },
   { id: 'updates', name: 'Software Update', icon: 'update', build: updates, words: 'version upgrade' },
   { id: 'about', name: 'About', icon: 'info', build: about, words: 'system information processor cpu memory ram reset uptime activity monitor' },
 ];
@@ -473,7 +582,7 @@ export function openSettings(id) {
   const EVENTS = ['look-changed', 'device-changed'];
   for (const e of EVENTS) window.addEventListener(e, refresh);
   win = openWindow({
-    title: 'Settings', app: 'settings', width: 820, height: 640, handle, content: split,
+    state: () => last, title: 'Settings', app: 'settings', width: 820, height: 640, handle, content: split,
     onClose: () => { win = null; live = []; for (const e of EVENTS) window.removeEventListener(e, refresh); },
   });
   showPane(id ?? last);

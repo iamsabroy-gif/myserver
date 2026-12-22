@@ -33,7 +33,13 @@ function drag(e, onMove, onEnd = () => {}) {
 const preview = h('div.snap-preview', { hidden: true });
 layer.append(preview);
 
-export function openWindow({ title, app, pic = app, content, width = 760, height = 500, handle, canClose, onClose }) {
+let placed = null;
+/** Where the next window goes, as an earlier geometry() gave it. */
+export const placeNext = (g) => { placed = g; };
+const moved = () => window.dispatchEvent(new Event('windows-moved'));
+
+/** state() says what's needed to open the window again after a reload: null if it can't be. */
+export function openWindow({ title, app, pic = app, content, width = 760, height = 500, handle, canClose, onClose, state = () => undefined }) {
   const a = area();
   const n = wins.length % 6;
   const rect = {
@@ -42,6 +48,12 @@ export function openWindow({ title, app, pic = app, content, width = 760, height
   rect.x = Math.max(0, Math.min((a.w - rect.w) / 2 + n * 28 - 60, a.w - rect.w));
   rect.y = Math.max(0, Math.min((a.h - rect.h) / 2 + n * 28 - 60, a.h - rect.h));
   let mode = null; // null | 'max' | 'left' | 'right'
+  if (placed) {
+    // The screen may be smaller than last time.
+    Object.assign(rect, placed.rect, { w: Math.min(placed.rect.w, a.w), h: Math.min(placed.rect.h, a.h) });
+    mode = placed.mode;
+    placed = null;
+  }
 
   const titleEl = h('span.title', {}, title);
   const btn = (name, label, onclick) =>
@@ -72,14 +84,15 @@ export function openWindow({ title, app, pic = app, content, width = 760, height
   };
 
   const win = {
-    el, app, pic, title, minimised: false,
+    el, app, pic, title, state, minimised: false,
+    geometry: () => ({ rect, mode, z: Number(el.style.zIndex), minimised: win.minimised }),
     place() {
       const { w, h: ah } = area();
       rect.x = Math.max(80 - rect.w, Math.min(rect.x, w - 80));
       rect.y = Math.max(0, Math.min(rect.y, ah - 40));
       place();
     },
-    setMode(m) { mode = m; place(); },
+    setMode(m) { mode = m; place(); moved(); },
     toggleZoom() { win.setMode(mode ? null : 'max'); },
     setTitle(t) {
       if (t === win.title) return;
@@ -137,10 +150,10 @@ export function openWindow({ title, app, pic = app, content, width = 760, height
     const sx = e.clientX, sy = e.clientY;
     let grabX = sx - el.offsetLeft;
     const grabY = sy - el.offsetTop;
-    let snap = null, moved = false;
+    let snap = null, pulled = false;
     drag(e, (m) => {
-      if (!moved && Math.hypot(m.clientX - sx, m.clientY - sy) < 5) return;
-      moved = true;
+      if (!pulled && Math.hypot(m.clientX - sx, m.clientY - sy) < 5) return;
+      pulled = true;
       if (mode) {
         // Pull a docked window loose, keeping the pointer over its title bar.
         grabX = (grabX / el.offsetWidth) * rect.w;
@@ -156,6 +169,7 @@ export function openWindow({ title, app, pic = app, content, width = 760, height
     }, () => {
       preview.hidden = true;
       if (snap) win.setMode(snap);
+      moved();
     });
   });
 
@@ -170,7 +184,7 @@ export function openWindow({ title, app, pic = app, content, width = 760, height
         if (dir.includes('w')) { rect.w = Math.max(280, s.r.w - dx); rect.x = s.r.x + s.r.w - rect.w; }
         if (dir.includes('n')) { rect.h = Math.max(180, s.r.h - dy); rect.y = s.r.y + s.r.h - rect.h; }
         place();
-      });
+      }, moved);
     });
     el.append(grip);
   }

@@ -2,6 +2,7 @@
 // the panel behind the clock. Reminders need the desktop open in some tab.
 import { h, picture, toast } from './ui.js';
 import { currentLook } from './wallpaper.js';
+import { api } from './api.js';
 import { deviceLook, mainVolume } from './prefs.js';
 import { between, dateText } from './dates.js';
 import * as calendar from './calendar.js';
@@ -91,7 +92,7 @@ export function reminders(events, todo, from, to, look = {}) {
   return out;
 }
 
-const RUN = { calendar: calendar.openCalendar, tasks: tasks.openTasks };
+const RUN = { calendar: calendar.openCalendar, tasks: tasks.openTasks, backup: () => window.dispatchEvent(new CustomEvent('open-settings', { detail: 'backup' })) };
 function check() {
   if (document.documentElement.classList.contains('locked') || document.querySelector('.sign-in')) return;
   const now = Date.now();
@@ -101,7 +102,17 @@ function check() {
   localStorage.setItem('reminded', now);
   for (const r of reminders(calendar.doc.data.events, tasks.doc.data.tasks, from, now, currentLook())) notify({ ...r, run: RUN[r.app] });
 }
+/** Say so once when an automatic backup fails, since nobody would notice otherwise. */
+async function checkBackups() {
+  if (document.querySelector('.sign-in')) return;
+  const s = await api.get('/api/system/backups').catch(() => null);
+  if (!s?.error || !s.every || localStorage.getItem('backup-error') === String(s.tried)) return;
+  localStorage.setItem('backup-error', s.tried);
+  notify({ app: 'backup', title: 'Automatic backup failed', body: s.error, run: RUN.backup });
+}
 export async function startReminders() {
+  checkBackups();
+  setInterval(checkBackups, 30 * MIN);
   const refresh = () => Promise.all([calendar.doc.refresh(), tasks.doc.refresh()]).catch(() => {});
   await refresh();
   check();
@@ -123,7 +134,7 @@ export function noticePanel(close) {
       ...due.map((t) => line('tasks', t.text, t.due < day ? 'Overdue' : 'Due today', RUN.tasks)),
       ...(events.length || due.length ? [] : [h('p', {}, 'Nothing planned today.')]),
       h('div.notices-head', {}, h('h2', {}, 'Notifications'), history.length > 0 && h('button', { type: 'button', onclick: () => { keep([]); draw(); } }, 'Clear')),
-      ...history.map((n) => line(Object.hasOwn(RUN, n.app) ? n.app : 'store', n.title, `${n.body ? `${n.body} · ` : ''}${dateText(n.at, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`, RUN[n.app])),
+      ...history.map((n) => line(n.app === 'backup' ? 'settings' : Object.hasOwn(RUN, n.app) ? n.app : 'store', n.title, `${n.body ? `${n.body} · ` : ''}${dateText(n.at, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`, RUN[n.app])),
       ...(history.length ? [] : [h('p', {}, quiet() ? 'Do Not Disturb is on.' : 'No notifications.')]));
   };
   draw();

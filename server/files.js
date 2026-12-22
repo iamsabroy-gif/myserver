@@ -5,6 +5,7 @@ import { createWriteStream } from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { randomUUID } from 'node:crypto';
+import { zipOf, unzipTo } from './archive.js';
 
 export class HttpError extends Error {
   constructor(status, message) {
@@ -26,7 +27,7 @@ export async function openFiles(dataDir, store) {
   const trashDir = await mk('trash');
   const tmpDir = await mk('tmp');
   // Leftovers from uploads that were cut off by a restart.
-  for (const f of await fs.readdir(tmpDir)) await fs.rm(path.join(tmpDir, f), { force: true });
+  for (const f of await fs.readdir(tmpDir)) await fs.rm(path.join(tmpDir, f), { recursive: true, force: true });
 
   /** Turn a browser path into a real one, refusing anything that leaves the files folder. */
   async function resolve(rel, { followLast = true } = {}) {
@@ -211,6 +212,31 @@ export async function openFiles(dataDir, store) {
         }
       }
       return found;
+    },
+
+    /** Zip some files or folders next to them. */
+    async zip(paths) {
+      const from = await Promise.all(paths.map((p) => resolve(p)));
+      if (!from.length || from.includes(root)) throw new HttpError(400, 'Nothing to zip');
+      const name = from.length === 1 ? `${path.basename(from[0])}.zip` : 'Archive.zip';
+      return this.write(relative(path.join(path.dirname(from[0]), name)), zipOf(from));
+    },
+    async unzip(rel) {
+      const abs = await resolve(rel);
+      const tmp = path.join(tmpDir, randomUUID());
+      await fs.mkdir(tmp);
+      try {
+        await unzipTo(abs, tmp, (await this.disk()).free);
+        const top = await fs.readdir(tmp);
+        if (!top.length) throw new HttpError(400, 'That zip is empty');
+        // One thing inside comes out as itself, several get a folder named after the zip.
+        const [src, name] = top.length === 1 ? [path.join(tmp, top[0]), top[0]] : [tmp, path.basename(abs).replace(/\.zip$/i, '') || 'Unzipped'];
+        const dest = await freeName(path.join(path.dirname(abs), name));
+        await fs.rename(src, dest);
+        return entry(dest);
+      } finally {
+        await fs.rm(tmp, { recursive: true, force: true });
+      }
     },
 
     async disk() {

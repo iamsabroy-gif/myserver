@@ -1,7 +1,8 @@
 import { api, rawUrl, upload, filesChanged, join, dirname, basename, formatSize, formatDate, kindOf } from './api.js';
 import { h, icon, iconButton, picture, toast, attempt, confirmBox, promptBox, menu } from './ui.js';
 import { openWindow } from './wm.js';
-import { openFile, openEditor } from './apps.js';
+import { openFile, openEditor, unzip } from './apps.js';
+import { look, looking, closeLook } from './quicklook.js';
 import { saveLook } from './prefs.js';
 import { currentLook } from './wallpaper.js';
 import { showThumb } from './thumbs.js';
@@ -60,11 +61,19 @@ async function trash(paths) {
   }
 }
 
-function download(items) {
-  const files = items.filter((i) => !i.dir);
-  if (files.length < items.length) toast('Folders can’t be downloaded yet, only files');
-  // Browsers drop downloads that all start in the same instant.
-  files.forEach((f, i) => setTimeout(() => h('a', { href: rawUrl(f.path, true), download: f.name }).click(), i * 400));
+/** One file comes as it is, anything more as a zip. */
+async function download(items) {
+  if (items.length === 1 && !items[0].dir) return h('a', { href: rawUrl(items[0].path, true), download: items[0].name }).click();
+  const r = await attempt(() => api.post('/api/zip/prepare', { paths: items.map((i) => i.path) }));
+  if (r) h('a', { href: `/api/zip?token=${r.token}`, download: '' }).click();
+}
+
+async function compress(items) {
+  const note = toast('Making a zip…', { stay: true });
+  const made = await attempt(() => api.post('/api/zip', { paths: items.map((i) => i.path) }));
+  note.remove();
+  filesChanged();
+  if (made) toast(`Made “${made.name}”`);
 }
 
 /** Turn a drop into [{file, path}], walking into any folders. */
@@ -169,7 +178,10 @@ export class FolderView {
     this.reload = () => this.load();
     window.addEventListener('files-changed', this.reload);
   }
-  destroy() { window.removeEventListener('files-changed', this.reload); }
+  destroy() {
+    window.removeEventListener('files-changed', this.reload);
+    closeLook();
+  }
 
   setLayout(layout) {
     this.layout = layout;
@@ -310,11 +322,14 @@ export class FolderView {
     menu(x, y, [
       { label: 'Open', run: () => this.open() },
       !many && !item.dir && kindOf(item) !== 'text' && { label: 'Open as text', run: () => openEditor(item) },
-      { label: 'Download', disabled: this.chosen().every((i) => i.dir), run: () => download(this.chosen()) },
+      !many && { label: 'Quick Look', run: () => this.look(item) },
+      { label: many || item.dir ? 'Download as zip' : 'Download', run: () => download(this.chosen()) },
       !many && kindOf(item) === 'image' && { label: 'Use as wallpaper', run: () => saveLook({ image: item.path }) },
       null,
       { label: 'Cut', disabled: fixed, run: () => this.setClipboard(true) },
       { label: 'Copy', run: () => this.setClipboard(false) },
+      { label: 'Compress', run: () => compress(this.chosen()) },
+      !many && !item.dir && /\.zip$/i.test(item.name) && { label: 'Unzip', run: () => unzip(item) },
       !many && item.dir && { label: 'Paste into folder', disabled: !clipboard, run: () => paste(item.path) },
       null,
       !many && { label: 'Rename…', disabled: fixed, run: () => rename(item) },
@@ -350,13 +365,17 @@ export class FolderView {
     else if (mod && (k === 'o' || k === 'arrowdown')) this.open();
     else if (mod && k === 'arrowup') { if (this.path && this.openDir.inPlace) this.openDir(dirname(this.path)); }
     else if (mod) return;
-    else if (k === 'enter') this.open();
+    else if (k === ' ') {
+      const item = this.items.find((i) => i.path === this.cursor);
+      if (looking()) closeLook();
+      else if (item) this.look(item);
+    } else if (k === 'enter') { closeLook(); this.open(); }
     else if (k === 'delete') this.trashChosen();
     else if (k === 'f2') { if (one.length === 1 && !PROTECTED(one[0].path)) rename(one[0]); }
     else if (k === 'escape') { this.selected.clear(); this.paint(); }
     else if (k === 'backspace') { if (this.path && this.openDir.inPlace) this.openDir(dirname(this.path)); }
     else if (k.startsWith('arrow') || k === 'home' || k === 'end') this.arrow(k, e.shiftKey);
-    else if (e.key.length === 1 && e.key !== ' ') {
+    else if (e.key.length === 1) {
       const from = this.items.findIndex((i) => i.path === this.cursor) + 1;
       const hit = [...this.items.slice(from), ...this.items].find((i) => i.name.toLowerCase().startsWith(k));
       if (hit) this.go(hit);
@@ -366,6 +385,10 @@ export class FolderView {
   go(item, range) {
     this.select(item, { range });
     this.el.querySelector('.item.cursor')?.scrollIntoView({ block: 'nearest' });
+    if (looking()) this.look(item);
+  }
+  look(item) {
+    look(item, (it) => (it.dir ? this.openDir(it.path) : openFile(it, this.items)));
   }
   arrow(k, range) {
     const els = [...this.el.querySelectorAll('.item')];
@@ -490,7 +513,7 @@ export function openFiles(start = '') {
     iconButton('newfolder', 'New folder', () => newFolder(view.path)),
     iconButton('upload', 'Upload files', () => pickFiles(view.path)), toggle);
   win = openWindow({
-    title: 'Home', app: 'files', width: 860, height: 540, onClose: () => view.destroy(),
+    state: () => view.path, title: 'Home', app: 'files', width: 860, height: 540, onClose: () => view.destroy(),
     handle: toolbar, content: h('div.files-app', {}, side, toolbar, view.el, status),
   });
   view.path = start;

@@ -93,12 +93,13 @@ export const picture = (name) => {
 export const iconButton = (name, label, onclick, props = {}) =>
   h('button.icon-btn', { type: 'button', title: label, 'aria-label': label, onclick, ...props }, icon(name));
 
-export function toast(message, { action, error = false } = {}) {
+export function toast(message, { action, error = false, stay = false } = {}) {
   const el = h('div.toast', { className: `toast${error ? ' error' : ''}` }, h('span', {}, message));
   const remove = () => el.remove();
   if (action) el.append(h('button', { type: 'button', onclick: () => { remove(); action.run(); } }, action.label));
   document.getElementById('toasts').append(el);
-  setTimeout(remove, action || error ? 7000 : 3500);
+  if (!stay) setTimeout(remove, action || error ? 7000 : 3500);
+  return el;
 }
 
 /** Run something and show any failure as a toast. Returns undefined if it failed. */

@@ -12,7 +12,9 @@ import { openMedia } from './media.js';
 import { openAi } from './ai.js';
 import { openTerminals } from './terminal.js';
 import { openSystem } from './system.js';
-import { sendBackup } from './backup.js';
+import { sendBackup, openBackups } from './backup.js';
+import { openTwoFactor } from './twofactor.js';
+import { zipOf } from './archive.js';
 import { RESTART } from './supervise.js';
 
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
@@ -22,6 +24,7 @@ const MIN_PASSWORD = 10;
 const STATIC_TYPES = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml',
+  '.png': 'image/png', '.webmanifest': 'application/manifest+json',
 };
 
 // Types the browser may show in place. Everything else, HTML above all, is sent
@@ -70,6 +73,8 @@ export async function createApp({ dataDir, terminal = false, stop }) {
   const ai = openAi(store);
   const terminals = openTerminals(terminal);
   const system = openSystem(dataDir, files, store);
+  const backups = openBackups(dataDir, store);
+  const two = openTwoFactor(store);
   const boot = randomUUID();
 
   // ---- password guessing: 10 failures per address, then a 15 minute wait
@@ -90,7 +95,13 @@ export async function createApp({ dataDir, terminal = false, stop }) {
   function setCookie(req, res, token) {
     const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
     const age = token ? SESSION_MS / 1000 : 0;
-    res.setHeader('Set-Cookie', `sid=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}${secure}`);
+    res.appendHeader('Set-Cookie', `sid=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${age}${secure}`);
+  }
+  // Marks a device that has passed the second sign-in step before.
+  const trustToken = (req) => /(?:^|;\s*)trust=([^;]+)/.exec(req.headers.cookie ?? '')?.[1];
+  function setTrust(req, res, days) {
+    const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+    res.appendHeader('Set-Cookie', `trust=${days ? two.trust(days) : ''}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${days * 86400}${secure}`);
   }
 
   function newPassword(p) {
@@ -124,6 +135,10 @@ export async function createApp({ dataDir, terminal = false, stop }) {
     return v;
   };
 
+  const downloads = new Map();
+  const attachment = (name, how = 'attachment') =>
+    `${how}; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16))}`;
+
   async function sendFile(req, res, url) {
     const abs = await files.resolve(url.searchParams.get('path') ?? '');
     const s = await fs.stat(abs);
@@ -137,7 +152,7 @@ export async function createApp({ dataDir, terminal = false, stop }) {
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Content-Type', type ?? 'application/octet-stream');
     res.setHeader('Content-Disposition',
-      `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(path.basename(abs)).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16))}`);
+      attachment(path.basename(abs), inline ? 'inline' : 'attachment'));
     // Chrome's PDF viewer refuses to run in a sandbox; a PDF can't script this page anyway.
     res.setHeader('Content-Security-Policy',
       type === 'application/pdf' ? "frame-ancestors 'self'" : "sandbox; default-src 'none'; style-src 'unsafe-inline'");
@@ -179,9 +194,15 @@ export async function createApp({ dataDir, terminal = false, stop }) {
       setCookie(req, res, store.createSession(req.headers['user-agent']));
     },
     'POST /api/login': async (req, res) => {
-      const { password } = await readJson(req);
+      const { password, code, trust } = await readJson(req);
       const ok = countAttempt(req);
       if (!(await store.checkPassword(String(password)))) throw new HttpError(403, 'Wrong password');
+      if (two.isOn() && !two.trusts(trustToken(req))) {
+        // Not a success yet, so this still counts towards the limit on guessing.
+        if (!code) return { needCode: true };
+        two.check(code);
+        if (trust === true) setTrust(req, res, 30);
+      }
       ok();
       setCookie(req, res, store.createSession(req.headers['user-agent']));
     },
@@ -191,16 +212,21 @@ export async function createApp({ dataDir, terminal = false, stop }) {
     'POST /api/logout': (req, res) => {
       store.endSession(cookieToken(req));
       terminals.closeAll();
+      two.forget(trustToken(req));
+      setTrust(req, res, 0);
       setCookie(req, res, '');
     },
     // Unlike signing out, this leaves terminals running for when you come back.
     'POST /api/lock': (req, res) => {
       store.endSession(cookieToken(req));
+      // Unlocking takes only the password for a day, on this device.
+      if (two.isOn() && !two.trusts(trustToken(req))) setTrust(req, res, 1);
       setCookie(req, res, '');
     },
     'GET /api/sessions': (req) => store.listSessions(cookieToken(req)),
     'POST /api/sessions/end': async (req) => {
       const { id } = await readJson(req);
+      two.forgetAll(); // or a device you sign out could return with just the password
       if (id === undefined) store.endOtherSessions(cookieToken(req));
       else store.endSessionById(String(id));
     },
@@ -210,7 +236,22 @@ export async function createApp({ dataDir, terminal = false, stop }) {
       if (!(await store.checkPassword(String(current)))) throw new HttpError(403, 'Your current password isn’t right');
       ok();
       await store.setPassword(newPassword(password)); // also signs out every other device
+      two.forgetAll();
       setCookie(req, res, store.createSession(req.headers['user-agent']));
+    },
+    'GET /api/2fa': () => two.status(),
+    'POST /api/2fa': async (req) => {
+      const { action, password, code } = await readJson(req);
+      if (action === 'enable') {
+        const r = two.enable(code);
+        store.endOtherSessions(cookieToken(req));
+        return r;
+      }
+      if (action !== 'start' && action !== 'disable') throw new HttpError(400, 'Invalid request');
+      const ok = countAttempt(req);
+      if (!(await store.checkPassword(String(password)))) throw new HttpError(403, 'Wrong password');
+      ok();
+      return action === 'start' ? two.start() : two.disable();
     },
     'GET /api/settings': () => store.settings(),
     'PUT /api/settings': async (req) => {
@@ -238,6 +279,27 @@ export async function createApp({ dataDir, terminal = false, stop }) {
     'POST /api/copy': async (req) => {
       const { from, toDir } = await readJson(req);
       return files.copy(from, toDir);
+    },
+    'POST /api/zip': async (req) => files.zip(listOf((await readJson(req)).paths)),
+    'POST /api/unzip': async (req) => files.unzip((await readJson(req)).path),
+    // The list of files can be too long for an address, so it's handed in first.
+    'POST /api/zip/prepare': async (req) => {
+      const paths = await Promise.all(listOf((await readJson(req)).paths).map((p) => files.resolve(p)));
+      if (!paths.length) throw new HttpError(400, 'Invalid request');
+      for (const [k, v] of downloads) if (v.until < Date.now()) downloads.delete(k);
+      const token = randomUUID();
+      downloads.set(token, { paths, until: Date.now() + 5 * 60_000 });
+      return { token };
+    },
+    'GET /api/zip': async (req, res, url) => {
+      const token = url.searchParams.get('token');
+      const d = downloads.get(token);
+      if (!d) throw new HttpError(404, 'That download has expired. Please start it again.');
+      downloads.delete(token);
+      const name = d.paths.length > 1 ? 'Files' : d.paths[0] === files.root ? 'Home' : path.basename(d.paths[0]);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', attachment(`${name}.zip`));
+      await pipeline(zipOf(d.paths), res);
     },
     'GET /api/trash': () => store.listTrash(),
     'POST /api/trash': async (req) => {
@@ -299,6 +361,12 @@ export async function createApp({ dataDir, terminal = false, stop }) {
     'GET /api/system/usage': () => system.usage(),
     'POST /api/system/previews': () => system.clearPreviews(),
     'GET /api/system/backup': (req, res) => sendBackup(dataDir, store, res),
+    'GET /api/system/backups': () => backups.status(),
+    'PUT /api/system/backups': async (req) => backups.configure(await readJson(req)),
+    'POST /api/system/backups': async () => {
+      await backups.run();
+      return backups.status();
+    },
     'GET /api/system/update': () => system.checkUpdate(),
     'POST /api/system/update': () => system.update(),
     'POST /api/system/restart': (req, res) => power(res, RESTART),
@@ -380,8 +448,9 @@ export async function createApp({ dataDir, terminal = false, stop }) {
   server.requestTimeout = 0; // the default would cut off uploads after 5 minutes
   server.on('close', () => {
     system.close();
+    backups.close();
     terminals.closeAll();
     store.close();
   });
-  return { server, store };
+  return { server, store, backups };
 }

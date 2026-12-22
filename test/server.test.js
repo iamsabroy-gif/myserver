@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../server/app.js';
 import { parsePmset } from '../server/system.js';
+import { totp, base32 } from '../server/twofactor.js';
 
 let dir, app, base, cookie;
 const PW = 'correct horse battery';
@@ -372,4 +373,162 @@ test('a database from the first version still opens', async () => {
   assert.ok(old.store.validSession(old.store.createSession('me')));
   old.server.emit('close');
   await fs.rm(d, { recursive: true });
+});
+
+// ---- two-factor sign-in ----
+
+test('two-factor sign-in', async () => {
+  // The example from RFC 6238
+  assert.equal(totp(Buffer.from('12345678901234567890'), Math.floor(1111111109 / 30)), '081804');
+  assert.equal(base32(Buffer.from('foobar')), 'MZXW6YTBOI');
+
+  const own = await fs.mkdtemp(path.join(os.tmpdir(), 'two-'));
+  const a = await createApp({ dataDir: own });
+  await new Promise((r) => a.server.listen(0, '127.0.0.1', r));
+  const jar = {};
+  const go = async (url, body, cookies = jar) => {
+    const r = await fetch(`http://127.0.0.1:${a.server.address().port}${url}`, {
+      method: 'POST', body: JSON.stringify(body ?? {}),
+      headers: { 'x-myserver': '1', cookie: Object.entries(cookies).map(([k, v]) => `${k}=${v}`).join('; ') },
+    });
+    for (const c of r.headers.getSetCookie()) { const [k, v] = c.split(';')[0].split('='); v ? cookies[k] = v : delete cookies[k]; }
+    return { status: r.status, ...(await r.json()) };
+  };
+  await go('/api/setup', { code: a.store.setupCode(), password: PW });
+  const other = {};
+  await go('/api/login', { password: PW }, other);
+  assert.equal((await go('/api/2fa', { action: 'start', password: 'no' })).status, 403);
+  await go('/api/2fa', { action: 'start', password: PW });
+  assert.equal((await go('/api/2fa', { action: 'enable', code: '12' })).status, 403);
+  const { secret } = await go('/api/2fa', { action: 'start', password: PW });
+  const bits = [...secret].map((c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('');
+  const key = Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2)));
+  const step = () => Math.floor(Date.now() / 30000);
+  const { codes } = await go('/api/2fa', { action: 'enable', code: totp(key, step() - 1) });
+  assert.equal(codes.length, 10);
+  assert.equal((await go('/api/lock', {}, other)).status, 401, 'other devices are signed out');
+
+  const fresh = {};
+  assert.deepEqual(await go('/api/login', { password: PW }, fresh), { status: 200, needCode: true });
+  assert.deepEqual(fresh, {}, 'no session yet');
+  const code = totp(key, step());
+  assert.equal((await go('/api/login', { password: PW, code: '000000' === code ? '111111' : '000000' }, fresh)).status, 403);
+  assert.equal((await go('/api/login', { password: PW, code, trust: true }, fresh)).ok, true);
+  assert.equal((await go('/api/login', { password: PW, code }, {})).status, 403, 'a code works once');
+  assert.equal((await go('/api/login', { password: PW, code: codes[0] }, {})).ok, true);
+  assert.equal((await go('/api/login', { password: PW, code: codes[0] }, {})).status, 403, 'so does a recovery code');
+
+  delete fresh.sid;
+  assert.equal((await go('/api/login', { password: PW }, fresh)).ok, true, 'a trusted device skips the code');
+  await go('/api/lock');
+  assert.equal((await go('/api/login', { password: PW })).ok, true, 'and so does unlocking');
+  await go('/api/logout');
+  assert.equal((await go('/api/login', { password: PW })).needCode, true, 'but not signing in after signing out');
+  await go('/api/sessions/end', {}, fresh);
+  delete fresh.sid;
+  assert.equal((await go('/api/login', { password: PW }, fresh)).needCode, true, 'signing devices out ends trust');
+  assert.equal((await go('/api/login', { password: PW, code: codes[1] })).ok, true);
+  await go('/api/2fa', { action: 'disable', password: PW });
+  assert.equal((await go('/api/login', { password: PW }, {})).ok, true);
+  a.server.closeAllConnections();
+  await new Promise((r) => a.server.close(r));
+  await fs.rm(own, { recursive: true });
+});
+
+test('guessing codes runs into the same limit as guessing passwords', async () => {
+  const own = await fs.mkdtemp(path.join(os.tmpdir(), 'two-'));
+  const a = await createApp({ dataDir: own });
+  await new Promise((r) => a.server.listen(0, '127.0.0.1', r));
+  await a.store.setPassword(PW);
+  a.store.set('twofactor', JSON.stringify({ secret: '00'.repeat(20), used: 9e9, codes: [] }));
+  const seen = [];
+  for (let i = 0; i < 12; i++) {
+    seen.push((await fetch(`http://127.0.0.1:${a.server.address().port}/api/login`, { method: 'POST', headers: { 'x-myserver': '1' }, body: JSON.stringify({ password: PW, ...(i % 2 && { code: '123456' }) }) })).status);
+  }
+  assert.deepEqual(seen.slice(-2), [429, 429]);
+  a.store.resetPassword();
+  assert.equal(a.store.get('twofactor') ?? null, null, 'resetting the password also turns this off');
+  a.server.closeAllConnections();
+  await new Promise((r) => a.server.close(r));
+  await fs.rm(own, { recursive: true });
+});
+
+// ---- zip ----
+
+test('folders download as a zip, and zips unpack again', async () => {
+  const z = path.join(dir, 'files', 'Zipme');
+  await fs.mkdir(path.join(z, 'empty'), { recursive: true });
+  await fs.mkdir(path.join(z, 'sub'), { recursive: true });
+  const noise = Buffer.from(Array.from({ length: 700_000 }, (_, i) => (i * i * 31 + i) >> 3 & 255));
+  await fs.writeFile(path.join(z, 'sub', 'é ü.bin'), noise);
+  await fs.writeFile(path.join(z, 'zero.txt'), '');
+  await fs.symlink('/etc/passwd', path.join(z, 'link'));
+  const { token } = await (await call('POST', '/api/zip/prepare', { paths: ['Zipme'] })).json();
+  const r = await call('GET', `/api/zip?token=${token}`);
+  assert.match(r.headers.get('content-disposition'), /Zipme\.zip/);
+  const out = await fs.mkdtemp(path.join(os.tmpdir(), 'zip-'));
+  await fs.writeFile(path.join(out, 'a.zip'), Buffer.from(await r.arrayBuffer()));
+  assert.equal((await call('GET', `/api/zip?token=${token}`)).status, 404, 'a link works once');
+  // Someone else's reader has to agree with ours.
+  execFileSync('python3', ['-I', '-c', 'import zipfile,sys;z=zipfile.ZipFile(sys.argv[1]);assert z.testzip() is None;z.extractall(sys.argv[2])', path.join(out, 'a.zip'), out]);
+  assert.deepEqual(await fs.readFile(path.join(out, 'Zipme/sub/é ü.bin')), noise);
+  assert.deepEqual((await fs.readdir(path.join(out, 'Zipme'))).sort(), ['empty', 'sub', 'zero.txt']);
+
+  assert.equal((await (await call('POST', '/api/zip', { paths: ['Zipme'] })).json()).path, 'Zipme.zip');
+  assert.equal((await (await call('POST', '/api/unzip', { path: 'Zipme.zip' })).json()).path, 'Zipme (1)');
+  assert.deepEqual(await fs.readFile(path.join(dir, 'files/Zipme (1)/sub/é ü.bin')), noise);
+  // And ours has to read someone else's.
+  await fs.writeFile(path.join(dir, 'files', 'Two.zip'), zip([{ name: 'a.txt', data: 'A' }, { name: 'b/c.txt', data: 'C' }]));
+  assert.equal((await (await call('POST', '/api/unzip', { path: 'Two.zip' })).json()).path, 'Two');
+  assert.equal(await fs.readFile(path.join(dir, 'files/Two/b/c.txt'), 'utf8'), 'C');
+  await fs.rm(out, { recursive: true });
+});
+
+test('zips that are unsafe or broken leave nothing behind', async () => {
+  const good = zip([{ name: 'a.txt', data: 'hello hello hello' }]);
+  const broken = Buffer.from(good);
+  broken[36] ^= 255;
+  const cases = [
+    zip([{ name: '../../evil.txt', data: 'x' }]), zip([{ name: '/abs.txt', data: 'x' }]), zip([{ name: 'a\\..\\..\\evil.txt', data: 'x' }]),
+    zip([{ name: 'a', data: 'x' }, { name: 'a/b', data: 'x' }]), broken, good.subarray(0, good.length - 30), Buffer.from('not a zip'), Buffer.alloc(0),
+  ];
+  const before = await names('');
+  for (const [i, c] of cases.entries()) {
+    await fs.writeFile(path.join(dir, 'files', 'bad.zip'), c);
+    const r = await call('POST', '/api/unzip', { path: 'bad.zip' });
+    assert.equal(r.status, 400, `case ${i}: ${await r.text()}`);
+  }
+  await fs.rm(path.join(dir, 'files', 'bad.zip'));
+  assert.deepEqual(await names(''), before);
+  assert.deepEqual(await fs.readdir(path.join(dir, 'tmp')), []);
+});
+
+// ---- automatic backups ----
+
+test('automatic backups run when due, keep a few, and notice a missing drive', async () => {
+  const drive = await fs.mkdtemp(path.join(os.tmpdir(), 'drive-'));
+  const put = (c) => call('PUT', '/api/system/backups', { every: 1, keep: 3, dir: '', ...c });
+  for (const d of ['relative', path.join(dir, 'files'), dir, '/does/not/exist']) assert.equal((await put({ dir: d })).status, 400, d);
+  const older = [1, 2, 3, 4].map((n) => `myserver-auto-2020-01-0${n}-000000.tar`);
+  for (const n of [...older, 'my own.tar', 'myserver-backup-2020-01-01.tar']) await fs.writeFile(path.join(drive, n), 'x');
+  assert.equal((await put({ dir: drive })).status, 200); // never made one, so it starts right away
+  await app.backups.run();
+  let s = await (await call('GET', '/api/system/backups')).json();
+  assert.equal(s.list.length, 3);
+  assert.deepEqual((await fs.readdir(drive)).filter((n) => !n.startsWith('myserver-auto')).sort(), ['.myserver-backups', 'my own.tar', 'myserver-backup-2020-01-01.tar']);
+  assert.match(execFileSync('tar', ['-tf', path.join(drive, s.name)]).toString(), /data\/myserver\.db/);
+  assert.equal(app.backups.tick(), undefined, 'not due yet');
+  app.store.set('backup_state', JSON.stringify({ last: Date.now() - 25 * 3600e3 }));
+  await fs.rm(path.join(drive, '.myserver-backups'));
+  await app.backups.tick();
+  s = await (await call('GET', '/api/system/backups')).json();
+  assert.match(s.error, /Is the drive connected/);
+  assert.equal(app.backups.tick(), undefined, 'waits before trying again');
+  await call('PUT', '/api/settings', {});
+  assert.equal((await (await call('GET', '/api/system/backups')).json()).every, 1, 'resetting settings leaves backups on');
+  await put({ every: 0 });
+  await call('POST', '/api/system/backups');
+  s = await (await call('GET', '/api/system/backups')).json();
+  assert.ok(s.list.length === 1 && !s.error && s.folder.endsWith('backups'));
+  await fs.rm(drive, { recursive: true });
 });

@@ -31,6 +31,7 @@ Put any of these in a file called `.env` next to `docker-compose.yml`:
 | --- | --- | --- |
 | `BIND` | `127.0.0.1` | Address to listen on. The default allows only this machine. |
 | `PORT` | `8080` | Port to listen on |
+| `BACKUPS` | `./backups` | Folder on this machine for automatic backups, seen as `/backups` in Settings |
 | `PUID`, `PGID` | `1000` | User and group that own `./data`. Run `id` to see yours. |
 
 ## Settings
@@ -44,6 +45,9 @@ field, or press ⌘K / Ctrl+K anywhere.
 - **Reminders** for calendar events and tasks arrive only while the desktop is open in a browser tab.
 - **Locking** (Control + Alt/Option + L, or after a time you choose) ends the session on the server but leaves
   your windows and terminals open. You need your password to continue.
+- **Two-factor sign-in** (Account) also asks for a code from an authenticator app. Unlocking a device you're
+  already using needs only the password for a day. Save the recovery codes in case you lose your phone.
+- **Reopening windows:** each device remembers its open windows. Text you haven't saved isn't kept.
 - **Software Update** fetches new versions with git and restarts the server. With Docker, run `git pull` and
   `docker compose up -d --build` yourself.
 
@@ -90,6 +94,8 @@ Plain HTTP sends your password and files unencrypted, so don't open the port to 
   }
   ```
 
+- **As an app:** open Settings → Use as an App to give the server its own icon and window. Chrome and Edge
+  offer this only over HTTPS or on the server itself.
 - **Home network only:** set `BIND=0.0.0.0`, if you trust everyone on that network.
 
 ## Your files and backups
@@ -99,19 +105,25 @@ Everything is in `./data`:
 - `data/files`: your files, as ordinary files and folders
 - `data/trash`: deleted items, until you empty the Trash
 - `data/apps`: installed apps
+- `data/backups`: automatic backups, unless you choose another folder
 - `data/thumbs`: photo previews, safe to delete
-- `data/myserver.db`: password hash, sessions, settings, the Trash index, your calendar, tasks and
+- `data/myserver.db`: password hash, two-factor secret, sessions, settings, the Trash index, your calendar, tasks and
   bookmarks, app data and your AI key. Keep copies of it private.
 
 Notes are ordinary Markdown files in `data/files/Notes`.
 
-To back up, open Settings → Backup and download one `.tar` file with everything except your AI key and
-signed-in devices. To restore it, stop the server, rename `data` to `data-old`, unpack the file in this
-folder with `tar -xf`, and start the server again. There are no automatic backups.
+**Automatic backups** are off until you turn them on in Settings → Backup. They run daily or weekly while the
+server is on, and keep the last few. Choose a folder on another drive, since a copy on the same disk is lost with
+it. If the drive is missing, the backup is skipped and you get a notification. With Docker, set `BACKUPS` in `.env`
+and enter `/backups` as the folder. Only files named `myserver-auto-….tar` are ever deleted.
+
+You can also download a backup there. Each is one `.tar` file with everything except your AI key and signed-in
+devices. Two-factor sign-in stays on after restoring. To restore one, stop the server, rename `data` to `data-old`, unpack the file in this
+folder with `tar -xf`, and start the server again.
 
 ## Forgot your password?
 
-This keeps your files, signs out every device and prints a new setup code:
+This keeps your files, turns off two-factor sign-in, signs out every device and prints a new setup code. Without Docker, run `npm run -s reset-password`:
 
 ```bash
 docker compose exec myserver npm run -s reset-password
@@ -125,10 +137,12 @@ There are no npm packages to install and no build step. The terminal display is 
 - `server/files.js`: all file access, including the checks that keep it inside `data/files`
 - `server/store.js`: SQLite storage
 - `server/app.js`: HTTP routes, sign-in and security headers
+- `server/twofactor.js`, `server/backup.js`, `server/archive.js`: sign-in codes, backups, zipping and unzipping
 - `server/apps.js`, `server/zip.js`: installing and serving third-party apps
 - `server/media.js`, `server/ai.js`, `server/terminal.js`: what Photos, Music, Assistant and Terminal need
 - `public/js/thirdparty.js`: runs third-party apps and enforces their permissions
 - `public/js/wm.js`: windows
+- `public/js/reopen.js`: brings windows back after a reload. A window takes part through `state` in `openWindow`
 - `public/js/shell.js`: menu bar and Dock
 - `public/js/files.js`: file manager and Trash
 - `public/js/apps.js`: editor and viewers

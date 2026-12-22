@@ -2,6 +2,7 @@
 import { api } from './api.js';
 import { h, attempt, confirmBox } from './ui.js';
 import { unsaved } from './apps.js';
+import { forgetWindows } from './reopen.js';
 
 function cover(title, text) {
   const d = h('dialog.sign-in.cover', { oncancel: (e) => e.preventDefault() }, h('h1', {}, title), h('p', {}, text));
@@ -44,5 +45,6 @@ export async function signOut() {
   if (!(await attempt(() => api.post('/api/logout')))) return;
   // The next person at this browser shouldn't see your name or reminders.
   for (const k of ['notices', 'look']) localStorage.removeItem(k);
+  forgetWindows();
   location.reload();
 }

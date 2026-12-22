@@ -1,0 +1,10 @@
+{
+  "id": "/", "name": "myserver", "short_name": "myserver", "description": "Your own desktop, on your own server",
+  "start_url": "/", "scope": "/", "display": "standalone", "background_color": "#16404d", "theme_color": "#16404d",
+  "icons": [
+    { "src": "/icons/192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icons/maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

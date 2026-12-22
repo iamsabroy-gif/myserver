@@ -9,15 +9,34 @@ const MAX_TEXT = 5e6;
 export const unsaved = new Set();
 window.addEventListener('beforeunload', (e) => unsaved.size && e.preventDefault());
 
-export function openFile(item, siblings = []) {
-  const kind = kindOf(item);
+export function openFile(item, siblings = [], asText = false) {
+  const kind = asText ? 'text' : kindOf(item);
   if (kind === 'text') return openEditor(item);
   if (kind === 'image') return openImages(item, siblings.filter((s) => kindOf(s) === 'image'));
   if (kind === 'video' || kind === 'audio') return openMedia(item, kind);
   if (kind === 'pdf') {
-    return openWindow({ title: item.name, app: 'viewer', pic: 'pdf', width: 820, height: 900, content: h('iframe.pdf', { src: rawUrl(item.path), title: item.name }) });
+    return openWindow({ state: () => item.path, title: item.name, app: 'viewer', pic: 'pdf', width: 820, height: 900, content: h('iframe.pdf', { src: rawUrl(item.path), title: item.name }) });
   }
+  if (/\.zip$/i.test(item.name)) return openZip(item);
   return openUnknown(item);
+}
+
+const saveToDevice = (item) => h('a', { href: rawUrl(item.path, true), download: item.name }).click();
+
+export async function unzip(item) {
+  const note = toast(`Unzipping “${item.name}”…`, { stay: true });
+  const made = await attempt(() => api.post('/api/unzip', { path: item.path }));
+  note.remove();
+  filesChanged();
+  if (made) toast(`Unzipped to “${made.name}”`);
+}
+async function openZip(item) {
+  const what = await confirmBox({
+    title: item.name, text: 'Unzip it into this folder? The zip itself stays where it is.',
+    buttons: [{ label: 'Download', value: 'download' }, { label: 'Unzip', value: 'unzip' }],
+  });
+  if (what === 'unzip') return unzip(item);
+  if (what) saveToDevice(item);
 }
 
 async function openUnknown(item) {
@@ -26,7 +45,7 @@ async function openUnknown(item) {
     buttons: [{ label: 'Open as text', value: 'text' }, { label: 'Download', value: 'download' }],
   });
   if (what === 'text') openEditor(item);
-  if (what === 'download') h('a', { href: rawUrl(item.path, true), download: item.name }).click();
+  if (what === 'download') saveToDevice(item);
 }
 
 const cantShow = (item) => h('p.empty', {}, 'Your browser can’t show this file. ',
@@ -37,7 +56,7 @@ function openMedia(item, kind) {
   const player = h(kind, { src: rawUrl(item.path), controls: true, autoplay: true, 'data-autofocus': '', onerror: () => stage.replaceChildren(cantShow(item)) });
   stage.append(player);
   const release = followVolume(player);
-  openWindow({ onClose: release, title: item.name, app: 'viewer', pic: kind, content: stage, width: kind === 'audio' ? 420 : 800, height: kind === 'audio' ? 180 : 500 });
+  openWindow({ state: () => item.path, onClose: release, title: item.name, app: 'viewer', pic: kind, content: stage, width: kind === 'audio' ? 420 : 800, height: kind === 'audio' ? 180 : 500 });
 }
 
 export function openImages(item, all) {
@@ -59,7 +78,7 @@ export function openImages(item, all) {
   });
   show(i);
   win = openWindow({
-    title: all[i].name, app: 'viewer', pic: 'image', width: 860, height: 620,
+    state: () => all[i].path, title: all[i].name, app: 'viewer', pic: 'image', width: 860, height: 620,
     content: h('div.viewer', {}, stage, all.length > 1 && h('div.viewer-bar', {},
       iconButton('back', 'Previous', () => show(i - 1)), count, iconButton('forward', 'Next', () => show(i + 1)))),
   });
@@ -151,7 +170,7 @@ export async function openEditor(item) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
   });
   const win = openWindow({
-    title: name(), app: 'editor', pic: 'text', width: 720, height: 520, content,
+    state: () => path, title: name(), app: 'editor', pic: 'text', width: 720, height: 520, content,
     canClose: async () => {
       if (box.value === saved) return true;
       const what = await confirmBox({

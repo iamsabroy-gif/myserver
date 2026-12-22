@@ -1,6 +1,7 @@
 import { api, dirname, kindOf } from './api.js';
 import { h, picture, attempt } from './ui.js';
 import { startShell } from './shell.js';
+import { windows } from './wm.js';
 import { applyLook, currentLook } from './wallpaper.js';
 import { FolderView, openFiles, openTrash } from './files.js';
 import { openEditor, openFile } from './apps.js';
@@ -17,6 +18,7 @@ import { openTasks } from './tasks.js';
 import { openBookmarks } from './bookmarks.js';
 import { openAssistant } from './assistant.js';
 import { openTerminal } from './terminal.js';
+import { restoreWindows } from './reopen.js';
 import { openStore, installedApps, loadApps } from './store.js';
 
 const APPS = [
@@ -62,8 +64,10 @@ async function start() {
   await attempt(loadApps);
   startShell(allApps, spotlight());
   desktop.hidden = false;
-  for (const id of currentLook().startup ?? []) allApps().find((a) => a.id === id)?.run?.();
+  window.addEventListener('open-settings', (e) => openSettings(e.detail));
   startBackground();
+  await restoreWindows(allApps());
+  for (const id of currentLook().startup ?? []) if (!windows().some((w) => w.app === id)) allApps().find((a) => a.id === id)?.run?.();
   startReminders();
 }
 
@@ -130,6 +134,10 @@ function signIn(needsSetup) {
     autocomplete: needsSetup ? 'new-password' : 'current-password',
     placeholder: needsSetup ? 'Choose a password (10 characters or more)' : 'Password', 'aria-label': 'Password',
   });
+  // Shown once the password is right, if two-factor sign-in is on.
+  const otp = h('input', { autocomplete: 'one-time-code', inputMode: 'text', autocapitalize: 'off', spellcheck: false, maxLength: 20, placeholder: 'Code from your app', 'aria-label': 'Code from your app' });
+  const trust = h('input', { type: 'checkbox' });
+  const second = h('div.second', { hidden: true }, otp, h('label', {}, trust, 'Don’t ask on this device for 30 days'), h('small', {}, 'No phone at hand? Type one of your recovery codes instead.'));
   const look = currentLook();
   const done = async () => {
     window.removeEventListener('unlocked-elsewhere', done);
@@ -149,12 +157,20 @@ function signIn(needsSetup) {
       button.disabled = true;
       error.textContent = '';
       try {
-        await api.post(needsSetup ? '/api/setup' : '/api/login', { code: code && code.value, password: password.value });
+        const r = await api.post(needsSetup ? '/api/setup' : '/api/login', {
+          code: needsSetup ? code.value : second.hidden ? undefined : otp.value, password: password.value, trust: trust.checked,
+        });
+        if (r.needCode) {
+          password.hidden = true;
+          second.hidden = false;
+          otp.required = true;
+          return otp.focus();
+        }
         unlocked();
         await done();
       } catch (err) {
         error.textContent = err.message;
-        password.select();
+        (second.hidden ? password : otp).select();
       } finally {
         button.disabled = false;
       }
@@ -164,7 +180,7 @@ function signIn(needsSetup) {
   h('h1', {}, needsSetup ? 'Set up your server' : look.name || 'Welcome back'),
   needsSetup && h('p', {}, 'Copy the setup code from the server’s log. It proves this server is yours.'),
   h('input', { type: 'text', autocomplete: 'username', value: 'me', hidden: true }),
-  code, password, error, button,
+  code, password, second, error, button,
   look.lockMessage && !needsSetup && h('p.lock-message', {}, look.lockMessage)));
   document.body.append(box);
   box.showModal();
@@ -172,6 +188,9 @@ function signIn(needsSetup) {
 }
 
 window.addEventListener('signed-out', () => signIn(false));
+
+// Browsers only allow this over HTTPS or on the server itself.
+navigator.serviceWorker?.register('/sw.js').catch(() => {});
 
 try {
   const s = await api.get('/api/state');
