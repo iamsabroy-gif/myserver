@@ -100,21 +100,43 @@ export function drawWallpaper(canvas, id, w, h) {
 const canvas = document.getElementById('wallpaper');
 let current = {};
 
-/** settings: {theme: 'auto'|'light'|'dark', wallpaper: id, image: path or null} */
+/** Accent colours for light and dark. "auto" takes the wallpaper's own. */
+export const ACCENTS = {
+  blue: ['#0a66d8', '#4da0ff'], purple: ['#7a3fc0', '#c39bf0'], pink: ['#c02a74', '#f590bd'], red: ['#c5281f', '#ff9288'],
+  orange: ['#a8500a', '#f7ab63'], green: ['#2a7336', '#83cd8c'], teal: ['#14707a', '#6fc6cc'], graphite: ['#5a5e68', '#b3b7c1'],
+};
+const FLAGS = { calm: 'calm', opaque: 'opaque', contrast: 'contrast', dockHide: 'dock-hides', dockNoDots: 'no-dots', emptyDesktop: 'empty-desktop' };
+
+const lessMotion = matchMedia('(prefers-reduced-motion: reduce)');
+export const calm = () => lessMotion.matches || !!current.calm;
+const canHide = matchMedia('(min-width: 901px) and (hover: hover)'); // as in style.css
+export const dockHides = () => !!current.dockHide && canHide.matches;
+
+/** Put the settings that affect how things look into effect. Keys are listed in settings.js. */
 export function applyLook(settings) {
   const id = Object.hasOwn(WALLPAPERS, settings.wallpaper) ? settings.wallpaper : 'tide';
+  const drawn = !settings.image && (canvas.hidden || canvas.dataset.id !== id);
   current = { ...settings, wallpaper: id };
   const p = WALLPAPERS[id];
   const root = document.documentElement;
+  const accent = Object.hasOwn(ACCENTS, settings.accent ?? '') ? ACCENTS[settings.accent] : p.accent;
   root.dataset.theme = settings.theme ?? 'auto';
-  root.style.setProperty('--accent-l', p.accent[0]);
-  root.style.setProperty('--accent-d', p.accent[1]);
+  root.style.setProperty('--accent-l', accent[0]);
+  root.style.setProperty('--accent-d', accent[1]);
+  root.style.setProperty('--ds', `${settings.dockSize ?? 48}px`);
   root.classList.toggle('light-wall', !!p.light && !settings.image);
+  for (const [key, name] of Object.entries(FLAGS)) root.classList.toggle(name, !!settings[key]);
+  document.title = settings.serverName || 'myserver';
   document.body.style.backgroundImage = settings.image ? `url("${rawUrl(settings.image)}")` : '';
+  document.body.style.backgroundSize = settings.imageFit === 'contain' ? 'contain' : 'cover';
+  document.body.style.backgroundRepeat = 'no-repeat';
   canvas.hidden = !!settings.image;
-  if (!settings.image) drawWallpaper(canvas, id, innerWidth, innerHeight);
+  if (drawn) {
+    canvas.dataset.id = id;
+    drawWallpaper(canvas, id, innerWidth, innerHeight);
+  }
   // Remembered here too, so the sign-in screen matches.
-  localStorage.setItem('look', JSON.stringify({ theme: settings.theme, wallpaper: id }));
+  localStorage.setItem('look', JSON.stringify({ ...settings, wallpaper: id, image: null }));
 }
 export const currentLook = () => current;
 

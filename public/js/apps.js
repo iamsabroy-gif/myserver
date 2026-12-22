@@ -1,6 +1,8 @@
 import { api, rawUrl, filesChanged, join, formatSize, kindOf } from './api.js';
 import { h, iconButton, confirmBox, promptBox, attempt, toast } from './ui.js';
 import { openWindow } from './wm.js';
+import { followVolume } from './prefs.js';
+import { currentLook } from './wallpaper.js';
 
 const MAX_TEXT = 5e6;
 /** Anything in here makes the browser ask before the page is closed. */
@@ -32,8 +34,10 @@ const cantShow = (item) => h('p.empty', {}, 'Your browser can’t show this file
 
 function openMedia(item, kind) {
   const stage = h('div.stage', {});
-  stage.append(h(kind, { src: rawUrl(item.path), controls: true, autoplay: true, 'data-autofocus': '', onerror: () => stage.replaceChildren(cantShow(item)) }));
-  openWindow({ title: item.name, app: 'viewer', pic: kind, content: stage, width: kind === 'audio' ? 420 : 800, height: kind === 'audio' ? 180 : 500 });
+  const player = h(kind, { src: rawUrl(item.path), controls: true, autoplay: true, 'data-autofocus': '', onerror: () => stage.replaceChildren(cantShow(item)) });
+  stage.append(player);
+  const release = followVolume(player);
+  openWindow({ onClose: release, title: item.name, app: 'viewer', pic: kind, content: stage, width: kind === 'audio' ? 420 : 800, height: kind === 'audio' ? 180 : 500 });
 }
 
 export function openImages(item, all) {
@@ -86,7 +90,7 @@ export async function openEditor(item) {
 
   const key = {};
   let saved, saving = false;
-  const box = h('textarea', { value: text, spellcheck: false, 'aria-label': 'Text', 'data-autofocus': '' });
+  const box = h('textarea', { value: text, spellcheck: !!currentLook().spelling, 'aria-label': 'Text', 'data-autofocus': '' });
   saved = box.value;
   const status = h('span.grow', {});
   const name = () => path?.split('/').at(-1) ?? 'Untitled.txt';

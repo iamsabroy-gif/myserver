@@ -1,3 +1,5 @@
+import { dateText } from './dates.js';
+
 const q = encodeURIComponent;
 
 async function request(method, url, body) {
@@ -43,6 +45,12 @@ export class Doc extends EventTarget {
     this.data = data ?? structuredClone(this.empty);
     this.dispatchEvent(new Event('change'));
     return this.data;
+  }
+  /** Load again, but never in the middle of a save. */
+  refresh() {
+    const done = this.queue.then(() => this.load());
+    this.queue = done.catch(() => {});
+    return done;
   }
   /** change(data) edits the data in place. It runs again if someone else saved first. */
   update(change) {
@@ -102,8 +110,7 @@ export function formatSize(n) {
   do { n /= 1000; i++; } while (n >= 999.5 && i < units.length - 1);
   return `${n < 10 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
 }
-const dateFmt = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-export const formatDate = (ms) => dateFmt.format(ms);
+export const formatDate = (ms) => dateText(ms, { dateStyle: 'medium', timeStyle: 'short' });
 
 const KINDS = {
   image: 'png jpg jpeg gif webp avif bmp ico svg heic heif',

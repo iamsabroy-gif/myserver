@@ -1,11 +1,12 @@
 // Runs an installed app in a sandboxed frame and answers its requests. This is
 // where permissions are enforced: the app itself has no way to reach the server.
 import { api, Doc, filesChanged, join, dirname, basename, kindOf } from './api.js';
-import { h, dialog, promptBox, attempt, toast, picture } from './ui.js';
+import { h, dialog, promptBox, attempt, picture } from './ui.js';
 import { openWindow } from './wm.js';
+import { notify } from './notify.js';
 
 /** Let the person choose one of their files. Resolves to its path, or null. */
-function chooseFile(appName) {
+export function chooseFile(appName, accept = () => true) {
   return dialog((done) => {
     const list = h('div.picker', {});
     const where = h('p', {});
@@ -14,7 +15,7 @@ function chooseFile(appName) {
       if (!items) return;
       where.textContent = path || 'Home';
       items.sort((a, b) => b.dir - a.dir || a.name.localeCompare(b.name));
-      list.replaceChildren(...[path && { name: 'Up one folder', path: dirname(path), dir: true }, ...items].filter(Boolean).map((i) =>
+      list.replaceChildren(...[path && { name: 'Up one folder', path: dirname(path), dir: true }, ...items.filter((i) => i.dir || accept(i))].filter(Boolean).map((i) =>
         h('button', { type: 'button', onclick: () => (i.dir ? go(i.path) : done(i.path)) }, picture(kindOf(i)), i.name)));
     };
     go('');
@@ -85,7 +86,7 @@ export function openInstalled(app) {
     notify: (t) => {
       if (Date.now() - lastNote < 1000) return;
       lastNote = Date.now();
-      toast(`${app.name}: ${text(t, 'Message', 300)}`);
+      notify({ app: `app:${app.id}`, title: app.name, body: text(t, 'Message', 300), run: () => win.focus() });
     },
     setTitle: (t) => win.setTitle(`${app.name}: ${text(t, 'Title', 200)}`),
     theme: () => {
@@ -103,6 +104,7 @@ export function openInstalled(app) {
   });
   const answer = async (e) => {
     if (e.source !== frame.contentWindow || e.data?.myserver !== 1) return;
+    if (e.data.active) return void window.dispatchEvent(new Event('app-activity'));
     const { id, method, args } = e.data;
     let msg;
     try {

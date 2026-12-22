@@ -5,8 +5,7 @@ import { openWindow } from './wm.js';
 import { openImages } from './apps.js';
 import { pickFiles } from './files.js';
 import { showThumb } from './thumbs.js';
-
-const month = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
+import { dateText } from './dates.js';
 
 let win = null;
 export function openPhotos() {
@@ -25,7 +24,7 @@ export function openPhotos() {
     count.textContent = all.length === 1 ? '1 photo' : `${all.length} photos`;
     const groups = new Map();
     for (const p of all) {
-      const k = month.format(p.date);
+      const k = dateText(p.date, { month: 'long', year: 'numeric' });
       if (!groups.has(k)) groups.set(k, []);
       groups.get(k).push(p);
     }

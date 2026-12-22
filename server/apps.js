@@ -128,13 +128,21 @@ export async function openApps(dataDir, samplesDir, store) {
         throw e;
       }
       // The key makes the app's address unguessable: its files are served without a session.
-      return store.saveApp({ ...app, kind: 'package', key: randomBytes(18).toString('base64url') });
+      return store.saveApp({ ...app, requested: app.permissions, kind: 'package', key: randomBytes(18).toString('base64url') });
     },
 
     addLink({ name, url }) {
       const u = webUrl(url);
       const label = String(name ?? '').trim().slice(0, 40) || u.hostname;
       return store.saveApp({ id: `link-${randomBytes(5).toString('hex')}`, kind: 'link', name: label, url: u.href });
+    },
+
+    /** Take back permissions, or return ones it asked for when installed. */
+    setPermissions(id, list) {
+      const app = store.getApp(String(id));
+      if (app?.kind !== 'package' || !Array.isArray(list)) throw new HttpError(404, 'That app isn’t installed');
+      const requested = app.requested ?? app.permissions;
+      return store.saveApp({ ...app, requested, permissions: requested.filter((p) => list.includes(p)) });
     },
 
     async uninstall(id, { deleteData }) {

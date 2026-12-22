@@ -1,9 +1,12 @@
 // The menu bar along the top and the Dock along the bottom.
-import { api } from './api.js';
-import { h, picture, iconButton, attempt, menu, menuAnchor, dismissMenu } from './ui.js';
+import { h, picture, icon, iconButton, menu, menuAnchor, dismissMenu } from './ui.js';
 import { windows, activeWindow } from './wm.js';
-import { currentLook } from './wallpaper.js';
-import { saveLook } from './settings.js';
+import { currentLook, calm, dockHides } from './wallpaper.js';
+import { saveLook } from './prefs.js';
+import { dateText } from './dates.js';
+import { panel, controlPanel, lock } from './control.js';
+import { noticePanel, quiet } from './notify.js';
+import { restartServer, shutDownServer, signOut } from './power.js';
 
 const DEFAULT_DOCK = ['files', 'notes', 'photos', 'music', 'calendar', 'tasks', 'assistant', 'store', 'settings'];
 
@@ -31,7 +34,6 @@ function menuBar(app, toggleSearch) {
     }, label);
     return b;
   };
-  const signOut = async () => { if (await attempt(() => api.post('/api/logout'))) location.reload(); };
   const win = activeWindow;
 
   const name = button('Files', () => {
@@ -44,20 +46,42 @@ function menuBar(app, toggleSearch) {
     ];
   }, { className: 'app-name' });
 
-  const clock = h('time.clock', {});
+  const clock = h('button.clock', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', title: 'Today and notifications', onclick: () => panel(clock, 'Notifications', noticePanel) });
+  const control = iconButton('sliders', 'Control Centre', () => panel(control, 'Control Centre', controlPanel));
+  const still = h('span.quiet', { title: 'Do Not Disturb is on' }, icon('moon'));
+  const battery = h('span.battery', {});
+  // Only some browsers say how the battery is doing.
+  navigator.getBattery?.().then((b) => {
+    const show = () => {
+      const text = `${Math.round(b.level * 100)}%`;
+      battery.replaceChildren(text, icon('battery'));
+      battery.title = `Battery ${text}${b.charging ? ', charging' : ''}`;
+      battery.hidden = currentLook().hideBattery || (b.level === 1 && b.charging);
+    };
+    show();
+    for (const e of ['levelchange', 'chargingchange']) b.addEventListener(e, show);
+    window.addEventListener('look-changed', show);
+  }).catch(() => {});
+
   const tick = () => {
     const d = new Date();
-    const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-    clock.textContent = innerWidth > 700 ? `${d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}  ${time}` : time;
+    const { clockSeconds, clockNoDate } = currentLook();
+    const time = dateText(d, { hour: 'numeric', minute: '2-digit', ...(clockSeconds && { second: '2-digit' }) });
+    const text = innerWidth > 700 && !clockNoDate ? `${dateText(d, { weekday: 'short', month: 'short', day: 'numeric' })}  ${time}` : time;
+    if (clock.textContent !== text) clock.textContent = text;
+    still.hidden = !quiet();
   };
   tick();
-  setInterval(tick, 5000);
+  setInterval(tick, 1000);
+  window.addEventListener('look-changed', tick);
 
   const search = iconButton('search', 'Search (⌘K or Ctrl+K)', () => toggleSearch());
   search.classList.add('search-btn');
   bar.append(
     button(h('img.mark', { src: '/favicon.svg', alt: '' }), () => [
-      { label: 'Settings…', run: app('settings').run }, null, { label: 'Sign Out', run: signOut },
+      { label: 'Settings…', run: app('settings').run }, null,
+      { label: 'Lock Screen', run: lock }, { label: 'Restart Server…', run: restartServer }, { label: 'Shut Down Server…', run: shutDownServer },
+      null, { label: 'Sign Out', run: signOut },
     ], { 'aria-label': 'Server menu' }),
     name,
     button('File', () => [
@@ -74,7 +98,7 @@ function menuBar(app, toggleSearch) {
       windows().length > 0 && null,
       ...windows().map((w) => ({ label: `${w === win() ? '✓ ' : ''}${w.title}`, run: () => w.focus() })),
     ].filter((i) => i !== false), { className: 'window-menu' }),
-    h('span.space', {}), h('span', { id: 'menu-extras' }), search, clock);
+    h('span.space', {}), h('span', { id: 'menu-extras' }), still, battery, search, control, clock);
   window.addEventListener('windows-changed', () => { name.textContent = app(win()?.app ?? 'files').name; });
   bar.hidden = false;
 }
@@ -103,22 +127,32 @@ function dock(getApps, app) {
   // Icons swell under the pointer. Distances are measured on the Dock at its
   // resting size, otherwise the icons chase the pointer and jitter.
   const magnify = () => {
+    const size = innerWidth <= 700 ? 48 : currentLook().dockSize ?? 48;
+    const grow = currentLook().dockGrow ?? 0.45;
     const kids = [...el.children];
-    const widths = kids.map((k) => (k.tagName === 'HR' ? 13 : 56));
+    const widths = kids.map((k) => (k.tagName === 'HR' ? 13 : size + 8));
     let x = innerWidth / 2 - widths.reduce((a, b) => a + b, 0) / 2;
     kids.forEach((k, i) => {
       const d = pointerX === null ? Infinity : Math.abs(pointerX - (x + widths[i] / 2));
       x += widths[i];
-      k.style.setProperty('--s', d < 130 ? 1 + 0.45 * Math.cos((d / 130) * (Math.PI / 2)) : 1);
+      k.style.setProperty('--s', d < 130 ? 1 + grow * Math.cos((d / 130) * (Math.PI / 2)) : 1);
     });
   };
-  const still = matchMedia('(prefers-reduced-motion: reduce)');
   el.addEventListener('pointermove', (e) => {
-    if (e.pointerType !== 'mouse' || still.matches || innerWidth <= 900) return;
+    if (e.pointerType !== 'mouse' || calm() || innerWidth <= 900) return;
     pointerX = e.clientX;
     magnify();
   });
-  el.addEventListener('pointerleave', () => { pointerX = null; magnify(); });
+  // A hidden Dock comes back when the pointer reaches the bottom edge.
+  let hide;
+  const edge = h('div', { id: 'dock-edge', onpointerenter: () => { clearTimeout(hide); el.classList.add('show'); } });
+  el.before(edge);
+  el.addEventListener('pointerenter', () => clearTimeout(hide));
+  el.addEventListener('pointerleave', () => {
+    pointerX = null;
+    magnify();
+    if (dockHides()) hide = setTimeout(() => el.classList.remove('show'), 400);
+  });
 
   const item = (label, pic, onclick, running) =>
     h('button', { type: 'button', className: `dock-item${running ? ' running' : ''}`, 'aria-label': label, onclick }, picture(pic));

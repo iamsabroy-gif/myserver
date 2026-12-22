@@ -4,11 +4,12 @@ import { h, iconButton, attempt, toast, confirmBox } from './ui.js';
 import { openWindow } from './wm.js';
 import { markdown } from './markdown.js';
 import { unsaved } from './apps.js';
+import { dateText } from './dates.js';
+import { currentLook } from './wallpaper.js';
 
 const DIR = 'Notes';
 const file = (title) => `${DIR}/${title}.md`;
 const clean = (t) => t.replace(/[/\\\0]/g, '-').replace(/^\.+/, '').trim().slice(0, 120);
-const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 
 let win = null;
 export async function openNotes() {
@@ -22,7 +23,7 @@ export async function openNotes() {
   const list = h('div.side-list', { role: 'list' });
   const filter = h('input', { type: 'search', placeholder: 'Search notes', 'aria-label': 'Search notes', oninput: () => drawList() });
   const title = h('input.note-title', { 'aria-label': 'Title', placeholder: 'Title', onchange: () => rename() });
-  const box = h('textarea', { 'aria-label': 'Note', placeholder: 'Start writing…', 'data-autofocus': '' });
+  const box = h('textarea', { 'aria-label': 'Note', placeholder: 'Start writing…', spellcheck: currentLook().spelling !== false, 'data-autofocus': '' });
   const page = h('div.prose', { ondblclick: (e) => !e.target.closest('input, a') && setReading(false) });
   const state = h('span.grow', {});
   const toggle = h('button', { type: 'button', onclick: () => setReading(!reading) });
@@ -76,6 +77,10 @@ export async function openNotes() {
     timer = setTimeout(save, 700);
   }
 
+  // Before locking, and again after signing in if that didn't work out.
+  const saveNow = (e) => { if (dirty()) { const done = save(); e.detail?.push(done); } };
+  window.addEventListener('before-lock', saveNow);
+  window.addEventListener('signed-in', saveNow);
   /** Save if needed. Saves run one after another; resolves to whether all is saved. */
   function save() {
     clearTimeout(timer);
@@ -171,7 +176,7 @@ export async function openNotes() {
     const shown = notes.filter((n) => n.name.toLowerCase().includes(want));
     list.replaceChildren(...shown.map((n) => h('button', {
       type: 'button', className: note && n.path === file(note.title) ? 'here' : '', onclick: () => open(n),
-    }, h('strong', {}, n.name.replace(/\.md$/, '')), h('small', {}, day.format(n.mtime)))),
+    }, h('strong', {}, n.name.replace(/\.md$/, '')), h('small', {}, dateText(n.mtime, { month: 'short', day: 'numeric', year: 'numeric' })))),
     ...(shown.length ? [] : [h('p.empty', {}, want ? 'Nothing found.' : 'No notes yet.')]));
   }
   async function load() {
@@ -211,7 +216,7 @@ export async function openNotes() {
   window.addEventListener('files-changed', load);
   win = openWindow({
     title: 'Notes', app: 'notes', width: 880, height: 580, handle, content, canClose: leave,
-    onClose: () => { win = null; unsaved.delete(box); clearTimeout(timer); window.removeEventListener('files-changed', load); },
+    onClose: () => { win = null; unsaved.delete(box); clearTimeout(timer); window.removeEventListener('files-changed', load); window.removeEventListener('before-lock', saveNow); window.removeEventListener('signed-in', saveNow); },
   });
   await load();
 }

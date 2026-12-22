@@ -2,7 +2,8 @@ import { api, rawUrl, upload, filesChanged, join, dirname, basename, formatSize,
 import { h, icon, iconButton, picture, toast, attempt, confirmBox, promptBox, menu } from './ui.js';
 import { openWindow } from './wm.js';
 import { openFile, openEditor } from './apps.js';
-import { saveLook } from './settings.js';
+import { saveLook } from './prefs.js';
+import { currentLook } from './wallpaper.js';
 import { showThumb } from './thumbs.js';
 
 let clipboard = null; // {cut, paths}
@@ -160,7 +161,7 @@ export class FolderView {
     this.setLayout(layout);
     this.el.addEventListener('pointerdown', (e) => (this.touch = e.pointerType === 'touch'));
     this.el.addEventListener('click', (e) => this.click(e));
-    this.el.addEventListener('dblclick', (e) => !this.touch && this.itemAt(e) && this.open());
+    this.el.addEventListener('dblclick', (e) => !this.touch && !currentLook().oneClick && this.itemAt(e) && this.open());
     this.el.addEventListener('contextmenu', (e) => this.context(e));
     this.el.addEventListener('keydown', (e) => this.key(e));
     this.longPress();
@@ -183,9 +184,9 @@ export class FolderView {
       const items = await api.list(path);
       if (this.ticket !== ticket) return; // a newer load overtook this one
       this.path = path;
-      this.items = items;
+      this.items = currentLook().hideDots ? items.filter((i) => !i.name.startsWith('.')) : items;
       if (changed) { this.selected.clear(); this.cursor = null; this.el.scrollTop = 0; }
-      const there = new Set(items.map((i) => i.path));
+      const there = new Set(this.items.map((i) => i.path));
       for (const p of this.selected) if (!there.has(p)) this.selected.delete(p);
       if (!there.has(this.cursor)) this.cursor = null;
       this.render();
@@ -263,7 +264,7 @@ export class FolderView {
     }
     if (this.pressed) return void (this.pressed = false); // end of a long press
     this.select(item, { toggle: e.ctrlKey || e.metaKey, range: e.shiftKey });
-    if (this.touch) this.open();
+    if (this.touch || (currentLook().oneClick && !(e.ctrlKey || e.metaKey || e.shiftKey))) this.open();
   }
 
   open() {

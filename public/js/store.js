@@ -7,12 +7,13 @@ import { openInstalled } from './thirdparty.js';
 let state = { installed: [], samples: [] };
 const picOf = (a) => (a.kind === 'package' && a.icon ? `/app/${a.key}/${a.icon.split('/').map(encodeURIComponent).join('/')}` : 'web');
 export const installedApps = () => state.installed.map((a) => ({ id: `app:${a.id}`, name: a.name, pic: picOf(a), run: () => openInstalled(a) }));
+export const packages = () => state.installed.filter((a) => a.kind === 'package');
 export async function loadApps() {
   state = await api.get('/api/apps');
   window.dispatchEvent(new Event('apps-changed'));
 }
 
-const ASKS = {
+export const ASKS = {
   'files:read': 'See and read all your files, without asking each time',
   'files:write': 'Create and change any of your files, without asking each time',
   network: 'Use the internet. It could send out anything it can see',

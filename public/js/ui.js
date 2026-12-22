@@ -9,7 +9,7 @@ export function h(tag, props = {}, ...children) {
     else if (k in el && !k.includes('-') && k !== 'list') el[k] = v;
     else el.setAttribute(k, v === true ? '' : v);
   }
-  el.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  el.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
   return el;
 }
 
@@ -25,6 +25,15 @@ const LINE = {
   music: 'M9 18V5l10-2v13M9 18a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0zM19 16a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z',
   videos: 'M3 6h13v12H3zM16 10l5-3v10l-5-3', download: 'M12 4v12M7 11l5 5 5-5M4 20h16',
   power: 'M12 3v8M6.5 6.5a8 8 0 1011 0',
+  sliders: 'M4 8h9M19 8h1M16 5a3 3 0 100 6 3 3 0 000-6zM4 16h1M11 16h9M8 13a3 3 0 100 6 3 3 0 000-6z',
+  network: 'M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c-5 5-5 13 0 18M12 3c5 5 5 13 0 18', bell: 'M6 17V11a6 6 0 0112 0v6l2 1H4zM10 21h4',
+  sound: 'M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 010 6M18.5 6.5a8 8 0 010 11', paint: 'M12 3a9 9 0 100 18c2 0 2-2 1-3s0-3 2-3h3c2 0 3-1 3-3 0-5-4-9-9-9zM7.5 12h.01M10 7.5h.01M15 7.5h.01',
+  person: 'M12 4a4 4 0 100 8 4 4 0 000-8zM4 21c0-5 4-7 8-7s8 2 8 7', access: 'M12 3a9 9 0 100 18 9 9 0 000-18zM12 7h.01M7.5 10l4.5 1 4.5-1M12 11v3l-2.5 4M12 14l2.5 4',
+  dock: 'M3 5h18v14H3zM7 16h10', sun: 'M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M5 19l1.4-1.4M17.6 6.4L19 5',
+  lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3', battery: 'M3 8h15v8H3zM21 11v2M6 11v2M9 11v2', keyboard: 'M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M8 14h8', clock: 'M12 3a9 9 0 100 18 9 9 0 000-18zM12 7v5l3.5 2',
+  start: 'M5 4h14v16H5zM10 9l5 3-5 3z', shield: 'M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6z', disk: 'M4 5h16v14H4zM4 14h16M16 16.5h.01', backup: 'M12 7v5l3 2M4 12a8 8 0 112.5 5.8M4 19v-5h5',
+  update: 'M20 12a8 8 0 01-14 5M4 12a8 8 0 0114-5M18 3v4h-4M6 21v-4h4', info: 'M12 3a9 9 0 100 18 9 9 0 000-18zM12 11v6M12 7.5h.01', moon: 'M19 14A8 8 0 019.5 4.5 8 8 0 1019 14z', contrast: 'M12 3a9 9 0 100 18 9 9 0 000-18zM12 3v18M12 8h7.5M12 12h9M12 16h7.5',
+  coffee: 'M5 9h11v6a5 5 0 01-5 5h-1a5 5 0 01-5-5zM16 10h2a2.5 2.5 0 010 5h-2M8 3v3M12 3v3', expand: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
   sidebar: 'M4 5h16v14H4zM10 5v14',
   play: 'M8 5l11 7-11 7z', pause: 'M8 5v14M16 5v14', next: 'M6 5l9 7-9 7zM18 5v14', prev: 'M18 5l-9 7 9 7zM6 5v14',
   shuffle: 'M4 7h3l10 10h3M4 17h3l3-3M14 10l3-3h3M18 5l2 2-2 2M18 15l2 2-2 2',
@@ -117,7 +126,7 @@ export const confirmBox = ({ title, text, buttons }) =>
   dialog((done) => h('form', { method: 'dialog' },
     h('h2', {}, title), text && h('p', {}, text),
     h('div.actions', {},
-      h('button', { type: 'button', onclick: () => done(undefined) }, 'Cancel'),
+      h('button', { type: 'button', onclick: () => done(undefined) }, buttons.length ? 'Cancel' : 'OK'),
       buttons.map((b) => h('button', { type: 'button', className: b.danger ? 'danger' : 'primary', autofocus: !b.danger, onclick: () => done(b.value) }, b.label)))));
 
 export const promptBox = ({ title, value = '', button, selectStem = false }) =>

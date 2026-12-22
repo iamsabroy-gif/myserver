@@ -1,6 +1,7 @@
 // Window manager: dragging, resizing, snapping, stacking and minimising.
 // Sends 'windows-changed' whenever the Dock or menu bar may need repainting.
 import { h } from './ui.js';
+import { currentLook, calm, dockHides } from './wallpaper.js';
 
 const layer = document.getElementById('windows');
 const wins = [];
@@ -11,9 +12,9 @@ export const activeWindow = () => active;
 const changed = () => window.dispatchEvent(new Event('windows-changed'));
 
 const small = () => matchMedia('(max-width: 700px)').matches;
-const calm = matchMedia('(prefers-reduced-motion: reduce)');
-const DOCK = 84; // kept clear below new and docked windows
-const area = () => ({ w: layer.clientWidth, h: layer.clientHeight - (small() ? 0 : DOCK) });
+// Kept clear below new and docked windows.
+const dockSpace = () => (small() ? 0 : dockHides() ? 6 : (currentLook().dockSize ?? 48) + 36);
+const area = () => ({ w: layer.clientWidth, h: layer.clientHeight - dockSpace() });
 
 function drag(e, onMove, onEnd = () => {}) {
   if (e.button !== 0) return;
@@ -64,7 +65,7 @@ export function openWindow({ title, app, pic = app, content, width = 760, height
 
   let motion = null;
   const slide = (up) => {
-    if (calm.matches) return null;
+    if (calm()) return null;
     const away = { transform: `translate(${innerWidth / 2 - el.offsetLeft - el.offsetWidth / 2}px, ${innerHeight - el.offsetTop - el.offsetHeight / 2}px) scale(.08)`, opacity: 0 };
     const here = { transform: 'none', opacity: 1 };
     return el.animate(up ? [away, here] : [here, away], { duration: 260, easing: 'cubic-bezier(.3, 0, .2, 1)' });
@@ -130,7 +131,7 @@ export function openWindow({ title, app, pic = app, content, width = 760, height
   el.addEventListener('pointerdown', () => win.focus(), true);
   const grab = handle ?? bar;
   grab.classList.add('grab');
-  grab.addEventListener('dblclick', (e) => !e.target.closest('button') && win.toggleZoom());
+  grab.addEventListener('dblclick', (e) => !e.target.closest('button') && (currentLook().titleClick === 'minimise' ? win.minimise() : currentLook().titleClick !== 'none' && win.toggleZoom()));
   grab.addEventListener('pointerdown', (e) => {
     if (e.target.closest('button') || small()) return;
     const sx = e.clientX, sy = e.clientY;
@@ -181,7 +182,7 @@ export function openWindow({ title, app, pic = app, content, width = 760, height
   return win;
 }
 
-window.addEventListener('resize', () => wins.forEach((w) => w.place()));
+for (const e of ['resize', 'look-changed']) window.addEventListener(e, () => wins.forEach((w) => w.place()));
 // Clicking inside an embedded PDF doesn't reach us as a click, only as lost focus.
 window.addEventListener('blur', () => setTimeout(() => {
   if (document.activeElement?.tagName !== 'IFRAME') return;

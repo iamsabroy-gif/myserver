@@ -52,6 +52,10 @@ Everything returns a promise. A request that isn't allowed is rejected with an e
 | `setTitle(text)` | | Changes the window's title. |
 | `theme()` | | Gives `{dark, accent}`. |
 
+Include `app-sdk.js` even if you use none of these: it also tells the desktop someone is there, so the
+screen doesn’t lock while your app is in use. `notify` follows the notification settings, and people can take
+back a permission in Settings, so handle a call being refused.
+
 Contents can be text, a `Blob` or bytes. Files the person opened or saved with a picker can be read
 and written again without a permission until the window closes.
 

@@ -33,6 +33,20 @@ Put any of these in a file called `.env` next to `docker-compose.yml`:
 | `PORT` | `8080` | Port to listen on |
 | `PUID`, `PGID` | `1000` | User and group that own `./data`. Run `id` to see yours. |
 
+## Settings
+
+Settings covers your account and devices, look, Dock, display, sound, notifications, lock screen, power,
+date formats, startup apps, app permissions, storage, backup and updates. Look for a word in its search
+field, or press ⌘K / Ctrl+K anywhere.
+
+- **What it can't do:** it's a web page, so Wi-Fi, Bluetooth, printers, screen resolution and the like stay in
+  the settings of the computer you're sitting at.
+- **Reminders** for calendar events and tasks arrive only while the desktop is open in a browser tab.
+- **Locking** (Control + Alt/Option + L, or after a time you choose) ends the session on the server but leaves
+  your windows and terminals open. You need your password to continue.
+- **Software Update** fetches new versions with git and restarts the server. With Docker, run `git pull` and
+  `docker compose up -d --build` yourself.
+
 ## Assistant
 
 It uses Claude through your own Anthropic API key, which Anthropic bills by use. Open Assistant and
@@ -91,7 +105,9 @@ Everything is in `./data`:
 
 Notes are ordinary Markdown files in `data/files/Notes`.
 
-To back up, stop the server and copy the `data` folder. There are no automatic backups.
+To back up, open Settings → Backup and download one `.tar` file with everything except your AI key and
+signed-in devices. To restore it, stop the server, rename `data` to `data-old`, unpack the file in this
+folder with `tar -xf`, and start the server again. There are no automatic backups.
 
 ## Forgot your password?
 

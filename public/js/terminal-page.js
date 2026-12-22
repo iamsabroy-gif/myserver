@@ -8,6 +8,7 @@ term.open(document.getElementById('t'));
 fit.fit();
 term.focus();
 window.addEventListener('focus', () => term.focus());
+for (const t of ['keydown', 'pointermove']) window.addEventListener(t, () => parent.dispatchEvent(new Event('app-activity')), true);
 
 const post = async (url, body) => {
   const r = await fetch(url, { method: 'POST', headers: { 'x-myserver': '1' }, body: JSON.stringify(body) });

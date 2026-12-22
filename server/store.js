@@ -24,12 +24,20 @@ export function openStore(file) {
     CREATE TABLE IF NOT EXISTS apps (id TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS media (path TEXT PRIMARY KEY, sig TEXT NOT NULL, info TEXT NOT NULL);
   `);
+  // Columns added since the first version.
+  const has = db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name);
+  for (const c of ['created INTEGER', 'seen INTEGER', 'agent TEXT']) {
+    if (!has.includes(c.split(' ')[0])) db.exec(`ALTER TABLE sessions ADD COLUMN ${c}`);
+  }
   const q = {
     get: db.prepare('SELECT value FROM kv WHERE key = ?'),
     set: db.prepare('INSERT INTO kv VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'),
     del: db.prepare('DELETE FROM kv WHERE key = ?'),
-    addSession: db.prepare('INSERT INTO sessions VALUES (?, ?)'),
-    session: db.prepare('SELECT 1 FROM sessions WHERE token_hash = ? AND expires > ?'),
+    addSession: db.prepare('INSERT INTO sessions (token_hash, expires, created, seen, agent) VALUES (?, ?, ?, ?, ?)'),
+    session: db.prepare('SELECT seen FROM sessions WHERE token_hash = ? AND expires > ?'),
+    seen: db.prepare('UPDATE sessions SET seen = ? WHERE token_hash = ?'),
+    sessions: db.prepare('SELECT * FROM sessions WHERE expires > ? ORDER BY seen DESC'),
+    endOthers: db.prepare('DELETE FROM sessions WHERE token_hash <> ?'),
     endSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
     expireSessions: db.prepare('DELETE FROM sessions WHERE expires <= ?'),
     endAll: db.prepare('DELETE FROM sessions'),
@@ -83,13 +91,24 @@ export function openStore(file) {
       q.endAll.run();
     },
 
-    createSession() {
-      q.expireSessions.run(Date.now());
+    createSession(agent = '') {
+      const now = Date.now();
+      q.expireSessions.run(now);
       const token = randomBytes(32).toString('base64url');
-      q.addSession.run(sha256(token), Date.now() + SESSION_MS);
+      q.addSession.run(sha256(token), now + SESSION_MS, now, now, String(agent).slice(0, 300));
       return token;
     },
-    validSession: (token) => !!token && !!q.session.get(sha256(token), Date.now()),
+    validSession(token) {
+      if (!token) return false;
+      const id = sha256(token), now = Date.now();
+      const s = q.session.get(id, now);
+      if (s && now - (s.seen ?? 0) > 60_000) q.seen.run(now, id);
+      return !!s;
+    },
+    // Devices are named by the hash of their token, which can't be used to sign in.
+    listSessions: (token) => q.sessions.all(Date.now()).map((s) => ({ id: s.token_hash, created: s.created, seen: s.seen, agent: s.agent ?? '', current: s.token_hash === sha256(token) })),
+    endSessionById: (id) => q.endSession.run(id),
+    endOtherSessions: (token) => q.endOthers.run(sha256(token)),
     endSession: (token) => token && q.endSession.run(sha256(token)),
 
     settings: () => JSON.parse(get('settings') ?? '{}'),
@@ -130,6 +149,14 @@ export function openStore(file) {
       return m ? JSON.parse(m.info) : null;
     },
     saveMediaInfo: (path, sig, info) => q.saveMedia.run(path, sig, JSON.stringify(info)),
+
+    /** A copy for backups, without anything that would let its finder in elsewhere. */
+    copyTo(file) {
+      db.prepare('VACUUM INTO ?').run(file);
+      const copy = new DatabaseSync(file);
+      copy.exec("DELETE FROM sessions; DELETE FROM kv WHERE key = 'ai_key'; VACUUM;");
+      copy.close();
+    },
     close: () => db.close(),
   };
   return store;

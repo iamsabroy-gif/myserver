@@ -1,10 +1,14 @@
 import { api, dirname, kindOf } from './api.js';
 import { h, picture, attempt } from './ui.js';
 import { startShell } from './shell.js';
-import { applyLook } from './wallpaper.js';
+import { applyLook, currentLook } from './wallpaper.js';
 import { FolderView, openFiles, openTrash } from './files.js';
 import { openEditor, openFile } from './apps.js';
-import { openSettings } from './settings.js';
+import { openSettings, PANES } from './settings.js';
+import { loadLook, avatar } from './prefs.js';
+import { dateText } from './dates.js';
+import { startReminders } from './notify.js';
+import { startBackground, unlocked } from './control.js';
 import { openNotes } from './notes.js';
 import { openPhotos } from './photos.js';
 import { openMusic } from './music.js';
@@ -27,7 +31,7 @@ const APPS = [
   { id: 'editor', name: 'Text Editor', run: () => openEditor() },
   { id: 'terminal', name: 'Terminal', run: openTerminal },
   { id: 'store', name: 'App Store', run: openStore },
-  { id: 'settings', name: 'Settings', run: openSettings },
+  { id: 'settings', name: 'Settings', run: () => openSettings() },
   // Listed in the Dock only while a file is open in it.
   { id: 'viewer', name: 'Viewer', hidden: true },
   { id: 'trash', name: 'Trash', run: openTrash },
@@ -44,8 +48,8 @@ let started = false;
 let signingIn = false;
 
 async function start() {
-  applyLook((await attempt(() => api.get('/api/settings'))) ?? look);
-  if (started) return window.dispatchEvent(new Event('files-changed'));
+  await attempt(loadLook);
+  if (started) return ['signed-in', 'files-changed'].forEach((e) => window.dispatchEvent(new Event(e)));
   started = true;
   const view = new FolderView({ openDir: (p) => openFiles(p) });
   view.el.setAttribute('aria-label', 'Desktop');
@@ -58,6 +62,9 @@ async function start() {
   await attempt(loadApps);
   startShell(allApps, spotlight());
   desktop.hidden = false;
+  for (const id of currentLook().startup ?? []) allApps().find((a) => a.id === id)?.run?.();
+  startBackground();
+  startReminders();
 }
 
 /** The search panel. Returns a function that opens or closes it. */
@@ -80,7 +87,8 @@ function spotlight() {
   let timer, ticket;
   const search = () => {
     const text = input.value.trim().toLowerCase();
-    results.replaceChildren(...allApps().filter((a) => a.run && a.name.toLowerCase().includes(text)).map((a) => row(a.pic ?? a.id, a.name, null, a.run)));
+    results.replaceChildren(...allApps().filter((a) => a.run && a.name.toLowerCase().includes(text)).map((a) => row(a.pic ?? a.id, a.name, null, a.run)),
+      ...(text ? PANES.filter((p) => `${p.name} ${p.words}`.toLowerCase().includes(text)).map((p) => row('settings', p.name, 'Settings', () => openSettings(p.id))) : []));
     clearTimeout(timer);
     const mine = (ticket = {});
     if (!text) return;
@@ -122,6 +130,16 @@ function signIn(needsSetup) {
     autocomplete: needsSetup ? 'new-password' : 'current-password',
     placeholder: needsSetup ? 'Choose a password (10 characters or more)' : 'Password', 'aria-label': 'Password',
   });
+  const look = currentLook();
+  const done = async () => {
+    window.removeEventListener('unlocked-elsewhere', done);
+    unlocked(false);
+    signingIn = false;
+    box.remove();
+    await start();
+  };
+  // Signed in from another tab: this one can carry on too.
+  window.addEventListener('unlocked-elsewhere', done);
   const button = h('button.primary', {}, needsSetup ? 'Set password' : 'Sign in');
   // On top of the open windows rather than instead of them, so if a session
   // runs out while you're writing, nothing is lost.
@@ -132,9 +150,8 @@ function signIn(needsSetup) {
       error.textContent = '';
       try {
         await api.post(needsSetup ? '/api/setup' : '/api/login', { code: code && code.value, password: password.value });
-        signingIn = false;
-        box.remove();
-        await start();
+        unlocked();
+        await done();
       } catch (err) {
         error.textContent = err.message;
         password.select();
@@ -142,12 +159,13 @@ function signIn(needsSetup) {
         button.disabled = false;
       }
     },
-  }, h('div.big-clock', {}, new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })),
-  h('img.avatar', { src: '/favicon.svg', alt: '' }),
-  h('h1', {}, needsSetup ? 'Set up your server' : 'Welcome back'),
+  }, h('div.big-clock', {}, dateText(new Date(), { hour: 'numeric', minute: '2-digit' })),
+  avatar(look),
+  h('h1', {}, needsSetup ? 'Set up your server' : look.name || 'Welcome back'),
   needsSetup && h('p', {}, 'Copy the setup code from the server’s log. It proves this server is yours.'),
   h('input', { type: 'text', autocomplete: 'username', value: 'me', hidden: true }),
-  code, password, error, button));
+  code, password, error, button,
+  look.lockMessage && !needsSetup && h('p.lock-message', {}, look.lockMessage)));
   document.body.append(box);
   box.showModal();
   (code || password).focus();

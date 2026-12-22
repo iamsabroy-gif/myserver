@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream/promises';
 import { openStore, SESSION_MS } from './store.js';
@@ -10,6 +11,9 @@ import { openApps } from './apps.js';
 import { openMedia } from './media.js';
 import { openAi } from './ai.js';
 import { openTerminals } from './terminal.js';
+import { openSystem } from './system.js';
+import { sendBackup } from './backup.js';
+import { RESTART } from './supervise.js';
 
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
 const SAMPLES = fileURLToPath(new URL('../samples', import.meta.url));
@@ -50,7 +54,7 @@ const WELCOME = `Welcome to your server.
 This is an ordinary text file. Edit it, or throw it away.
 `;
 
-export async function createApp({ dataDir, terminal = false }) {
+export async function createApp({ dataDir, terminal = false, stop }) {
   await fs.mkdir(dataDir, { recursive: true });
   const firstRun = !(await fs.stat(path.join(dataDir, 'files')).catch(() => null));
   const store = openStore(path.join(dataDir, 'myserver.db'));
@@ -65,6 +69,8 @@ export async function createApp({ dataDir, terminal = false }) {
   const media = await openMedia(dataDir, files, store);
   const ai = openAi(store);
   const terminals = openTerminals(terminal);
+  const system = openSystem(dataDir, files, store);
+  const boot = randomUUID();
 
   // ---- password guessing: 10 failures per address, then a 15 minute wait
   const attempts = new Map();
@@ -162,7 +168,7 @@ export async function createApp({ dataDir, terminal = false }) {
 
   // Routes that work before signing in.
   const open = {
-    'GET /api/state': (req) => ({ needsSetup: !store.hasPassword(), signedIn: store.validSession(cookieToken(req)) }),
+    'GET /api/state': (req) => ({ needsSetup: !store.hasPassword(), signedIn: store.validSession(cookieToken(req)), boot }),
     'POST /api/setup': async (req, res) => {
       const { code, password } = await readJson(req);
       if (store.hasPassword()) throw new HttpError(409, 'A password is already set');
@@ -170,14 +176,14 @@ export async function createApp({ dataDir, terminal = false }) {
       if (!store.checkSetupCode(code)) throw new HttpError(403, 'That setup code isn’t right. Check the server log.');
       await store.setPassword(newPassword(password));
       ok();
-      setCookie(req, res, store.createSession());
+      setCookie(req, res, store.createSession(req.headers['user-agent']));
     },
     'POST /api/login': async (req, res) => {
       const { password } = await readJson(req);
       const ok = countAttempt(req);
       if (!(await store.checkPassword(String(password)))) throw new HttpError(403, 'Wrong password');
       ok();
-      setCookie(req, res, store.createSession());
+      setCookie(req, res, store.createSession(req.headers['user-agent']));
     },
   };
 
@@ -187,16 +193,30 @@ export async function createApp({ dataDir, terminal = false }) {
       terminals.closeAll();
       setCookie(req, res, '');
     },
+    // Unlike signing out, this leaves terminals running for when you come back.
+    'POST /api/lock': (req, res) => {
+      store.endSession(cookieToken(req));
+      setCookie(req, res, '');
+    },
+    'GET /api/sessions': (req) => store.listSessions(cookieToken(req)),
+    'POST /api/sessions/end': async (req) => {
+      const { id } = await readJson(req);
+      if (id === undefined) store.endOtherSessions(cookieToken(req));
+      else store.endSessionById(String(id));
+    },
     'POST /api/password': async (req, res) => {
       const { current, password } = await readJson(req);
       const ok = countAttempt(req);
       if (!(await store.checkPassword(String(current)))) throw new HttpError(403, 'Your current password isn’t right');
       ok();
       await store.setPassword(newPassword(password)); // also signs out every other device
-      setCookie(req, res, store.createSession());
+      setCookie(req, res, store.createSession(req.headers['user-agent']));
     },
     'GET /api/settings': () => store.settings(),
-    'PUT /api/settings': async (req) => store.saveSettings(await readJson(req)) && undefined,
+    'PUT /api/settings': async (req) => {
+      store.saveSettings(await readJson(req));
+      system.apply();
+    },
     'GET /api/disk': () => files.disk(),
     'GET /api/list': (req, res, url) => files.list(url.searchParams.get('path') ?? ''),
     'GET /api/search': (req, res, url) => files.search(url.searchParams.get('q') ?? ''),
@@ -231,6 +251,15 @@ export async function createApp({ dataDir, terminal = false }) {
     },
   };
 
+  function power(res, code) {
+    if (!stop) throw new HttpError(501, 'Not available');
+    res.setHeader('Connection', 'close');
+    res.on('finish', () => {
+      terminals.closeAll();
+      stop(code);
+    });
+  }
+
   const docName = (url) => {
     const name = url.searchParams.get('name') ?? '';
     if (!/^(calendar|tasks|bookmarks|app:[a-z0-9-]+)$/.test(name)) throw new HttpError(400, 'Invalid request');
@@ -260,6 +289,20 @@ export async function createApp({ dataDir, terminal = false }) {
       const { id, deleteData } = await readJson(req);
       return apps.uninstall(id, { deleteData: deleteData === true });
     },
+
+    'POST /api/apps/permissions': async (req) => {
+      const { id, permissions } = await readJson(req);
+      return apps.setPermissions(id, permissions);
+    },
+
+    'GET /api/system': () => system.info(server.address()),
+    'GET /api/system/usage': () => system.usage(),
+    'POST /api/system/previews': () => system.clearPreviews(),
+    'GET /api/system/backup': (req, res) => sendBackup(dataDir, store, res),
+    'GET /api/system/update': () => system.checkUpdate(),
+    'POST /api/system/update': () => system.update(),
+    'POST /api/system/restart': (req, res) => power(res, RESTART),
+    'POST /api/system/shutdown': (req, res) => power(res, 0),
 
     'GET /api/ai': () => ai.status(),
     'PUT /api/ai/key': async (req) => ai.setKey((await readJson(req)).key),
@@ -336,6 +379,7 @@ export async function createApp({ dataDir, terminal = false }) {
   });
   server.requestTimeout = 0; // the default would cut off uploads after 5 minutes
   server.on('close', () => {
+    system.close();
     terminals.closeAll();
     store.close();
   });

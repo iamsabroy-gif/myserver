@@ -1,10 +1,11 @@
 import { Doc } from './api.js';
 import { h, iconButton, attempt, promptBox, confirmBox } from './ui.js';
 import { openWindow } from './wm.js';
+import { dateText } from './dates.js';
 
-const doc = new Doc('tasks', { lists: [{ id: 'default', name: 'My tasks' }], tasks: [] });
-const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
-const dueText = (k) => new Date(`${k}T12:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: k.startsWith(today().slice(0, 4)) ? undefined : 'numeric' });
+export const doc = new Doc('tasks', { lists: [{ id: 'default', name: 'My tasks' }], tasks: [] });
+export const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+const dueText = (k) => dateText(new Date(`${k}T12:00`), { weekday: 'short', month: 'short', day: 'numeric', year: k.startsWith(today().slice(0, 4)) ? undefined : 'numeric' });
 
 let win = null;
 export function openTasks() {
@@ -71,10 +72,11 @@ export function openTasks() {
 
   const handle = h('div.toolbar', {}, heading, removeList);
   doc.addEventListener('change', draw);
+  window.addEventListener('region-changed', draw);
   win = openWindow({
     title: 'Tasks', app: 'tasks', width: 740, height: 500, handle,
     content: h('div.split', {}, side, handle, h('div.pane', {}, form, items)),
-    onClose: () => { win = null; doc.removeEventListener('change', draw); },
+    onClose: () => { win = null; doc.removeEventListener('change', draw); window.removeEventListener('region-changed', draw); },
   });
   draw();
   attempt(() => doc.load());

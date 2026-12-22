@@ -4,7 +4,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { deflateRawSync, crc32 } from 'node:zlib';
+import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../server/app.js';
+import { parsePmset } from '../server/system.js';
 
 let dir, app, base, cookie;
 const PW = 'correct horse battery';
@@ -284,4 +287,89 @@ test('the AI key is never handed back, and Terminal is off by default', async ()
   await call('PUT', '/api/ai/key', { key: '' });
   assert.equal((await call('POST', '/api/term', { cols: 80, rows: 24 })).status, 403);
   for (const u of ['/api/term/stream?id=x', '/api/apps', '/api/media?kind=image', '/api/doc?name=tasks']) assert.equal((await fetch(base + u)).status, 401, u);
+});
+
+// ---- settings ----
+
+test('devices are listed and can be signed out; locking ends the session', async () => {
+  const other = `sid=${app.store.createSession('Other/1')}`;
+  const as = (c) => call('GET', '/api/settings', undefined, { cookie: c });
+  const all = await (await call('GET', '/api/sessions')).json();
+  assert.equal(all.filter((s) => s.current).length, 1);
+  await call('POST', '/api/sessions/end', { id: all.find((s) => s.agent === 'Other/1').id });
+  assert.equal((await as(other)).status, 401);
+  const third = `sid=${app.store.createSession()}`;
+  assert.equal((await call('POST', '/api/lock', {}, { cookie: third })).status, 200);
+  assert.equal((await as(third)).status, 401);
+  assert.equal((await as(cookie)).status, 200);
+});
+
+test('app permissions can be taken back but never widened', async () => {
+  const staged = await (await upload(zip([manifest({ permissions: ['files:read'] }), { name: 'demo-main/index.html', data: 'x' }]))).json();
+  await call('POST', '/api/apps/install', { token: staged.token });
+  const set = async (permissions) => (await (await call('POST', '/api/apps/permissions', { id: 'demo', permissions })).json()).permissions;
+  assert.deepEqual(await set([]), []);
+  assert.deepEqual(await set(['files:read', 'network']), ['files:read']);
+  await call('POST', '/api/apps/uninstall', { id: 'demo', deleteData: true });
+});
+
+test('a backup holds everything except sessions and the AI key', async () => {
+  const long = `${'long name '.repeat(15)}é.txt`;
+  await call('PUT', `/api/write?path=${q(`Documents/${long}`)}`, 'long');
+  await fs.writeFile(path.join(dir, 'files/Documents/exact.bin'), Buffer.alloc(1024, 7));
+  const key = 'sk-ant-test-backup-0123456789';
+  await call('PUT', '/api/ai/key', { key });
+  const r = await call('GET', '/api/system/backup');
+  assert.match(r.headers.get('content-disposition'), /myserver-backup-.*\.tar/);
+  const tar = Buffer.from(await r.arrayBuffer());
+  assert.ok(!tar.includes(key), 'the key is not in there, even in unused space');
+  const out = await fs.mkdtemp(path.join(os.tmpdir(), 'backup-'));
+  await fs.writeFile(path.join(out, 'b.tar'), tar);
+  execFileSync('tar', ['-xf', 'b.tar'], { cwd: out });
+  assert.equal(await fs.readFile(path.join(out, 'data/files/Documents', long), 'utf8'), 'long');
+  assert.deepEqual(await fs.readFile(path.join(out, 'data/files/Documents/exact.bin')), Buffer.alloc(1024, 7));
+  const again = await createApp({ dataDir: path.join(out, 'data') });
+  assert.equal(again.store.get('password'), app.store.get('password'));
+  assert.equal(again.store.listSessions('x').length, 0);
+  again.server.emit('close');
+  assert.deepEqual((await fs.readdir(path.join(dir, 'tmp'))), []);
+  await fs.rm(out, { recursive: true });
+  await call('PUT', '/api/ai/key', { key: '' });
+});
+
+test('old Trash is only emptied if you ask for it', async () => {
+  for (const [id, age] of [['old', 40], ['new', 1]]) {
+    await fs.writeFile(path.join(dir, 'trash', id), 'x');
+    app.store.addTrash({ id, path: `${id}.txt`, dir: false, size: 1, deleted: Date.now() - age * 864e5 });
+  }
+  const ids = async () => (await (await call('GET', '/api/trash')).json()).map((t) => t.id).filter((i) => ['old', 'new'].includes(i));
+  await call('PUT', '/api/settings', {});
+  assert.deepEqual(await ids(), ['new', 'old']);
+  await call('PUT', '/api/settings', { trashDays: 30 });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(await ids(), ['new']);
+  await call('PUT', '/api/settings', {});
+});
+
+test('system status and storage', async () => {
+  const s = await (await call('GET', '/api/system')).json();
+  assert.ok(s.memory.used > 0 && s.memory.used < s.memory.total && s.load >= 0 && s.load <= 1);
+  const u = await (await call('GET', '/api/system/usage')).json();
+  assert.ok(u.kinds.documents > 0 && u.largest[0].size >= u.largest.at(-1).size);
+  assert.deepEqual(parsePmset("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t85%; discharging; 4:10 remaining"), { percent: 85, charging: false });
+  assert.deepEqual(parsePmset("Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t99%; charging; 0:10 remaining"), { percent: 99, charging: true });
+  assert.equal(parsePmset("Now drawing from 'AC Power'"), null);
+  for (const u2 of ['/api/system', '/api/system/backup', '/api/sessions', '/api/system/update']) assert.equal((await fetch(base + u2)).status, 401, u2);
+});
+
+test('a database from the first version still opens', async () => {
+  const d = await fs.mkdtemp(path.join(os.tmpdir(), 'old-'));
+  const db = new DatabaseSync(path.join(d, 'myserver.db'));
+  db.exec("CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL); INSERT INTO sessions VALUES ('abc', 9e15)");
+  db.close();
+  const old = await createApp({ dataDir: d });
+  assert.equal(old.store.listSessions('x').length, 1);
+  assert.ok(old.store.validSession(old.store.createSession('me')));
+  old.server.emit('close');
+  await fs.rm(d, { recursive: true });
 });

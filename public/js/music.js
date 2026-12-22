@@ -4,8 +4,11 @@ import { api, rawUrl } from './api.js';
 import { h, icon, iconButton, attempt, toast, picture } from './ui.js';
 import { openWindow } from './wm.js';
 import { pickFiles } from './files.js';
+import { followVolume } from './prefs.js';
 
 const audio = new Audio();
+let own = 1; // this app's slider, on top of the main volume
+const applyVolume = followVolume(audio, () => own).apply;
 let songs = [];
 let queue = [];
 let current = null;
@@ -66,7 +69,7 @@ export function openMusic() {
   const title = h('strong', {}), artist = h('small', {});
   const at = h('span.time', {}), total = h('span.time', {});
   const seek = h('input', { type: 'range', min: 0, max: 1, step: 'any', value: 0, 'aria-label': 'Position', oninput: () => { if (audio.duration) audio.currentTime = seek.value * audio.duration; } });
-  const volume = h('input.volume', { type: 'range', min: 0, max: 1, step: 0.01, value: audio.volume, 'aria-label': 'Volume', oninput: () => { audio.volume = volume.value; } });
+  const volume = h('input.volume', { type: 'range', min: 0, max: 1, step: 0.01, value: own, 'aria-label': 'Volume', oninput: () => { own = Number(volume.value); applyVolume(); } });
   const mix = iconButton('shuffle', 'Shuffle', () => { shuffle = !shuffle; queue = order(current); paint(); });
   const main = h('button.play', { type: 'button', onclick: toggle });
 
