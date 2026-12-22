@@ -68,11 +68,13 @@ test('static files cannot leave the public folder', async () => {
 });
 
 test('uploads never overwrite, even at the same moment', async () => {
-  const rs = await Promise.all(['a', 'b', 'c'].map((b) => call('PUT', '/api/write?path=Documents/n.txt', b)));
+  const n = 12;
+  const rs = await Promise.all(Array.from({ length: n }, (_, i) => call('PUT', '/api/write?path=Race/n.txt', `body ${i}`)));
   assert.ok(rs.every((r) => r.ok));
-  assert.deepEqual(await names('Documents'), ['n (1).txt', 'n (2).txt', 'n.txt']);
-  const bodies = await Promise.all((await names('Documents')).map((n) => fs.readFile(path.join(dir, 'files/Documents', n), 'utf8')));
-  assert.deepEqual(bodies.sort(), ['a', 'b', 'c']);
+  const expected = ['n.txt', ...Array.from({ length: n - 1 }, (_, i) => `n (${i + 1}).txt`)];
+  assert.deepEqual(await names('Race'), expected.sort());
+  const bodies = await Promise.all(expected.map((f) => fs.readFile(path.join(dir, 'files/Race', f), 'utf8')));
+  assert.equal(new Set(bodies).size, n);
 });
 
 test('saving detects a change made elsewhere', async () => {

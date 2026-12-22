@@ -43,7 +43,9 @@ export async function openFiles(dataDir, store) {
         break;
       }
       // A dangling link would otherwise look like a path that doesn't exist yet.
-      if (await exists(probe)) throw new HttpError(403, 'That link is broken');
+      const s = await fs.lstat(probe).catch(() => null);
+      if (s?.isSymbolicLink()) throw new HttpError(403, 'That link is broken');
+      if (s) continue; // created a moment ago by another request: check it again
       probe = path.dirname(probe);
     }
     return abs;
@@ -118,8 +120,9 @@ export async function openFiles(dataDir, store) {
           if (old) await fs.chmod(tmp, old.mode);
         } else {
           // Claim the name before moving into place: two uploads may want the same one.
+          const wanted = abs;
           for (;;) {
-            abs = await freeName(abs);
+            abs = await freeName(wanted);
             try {
               await (await fs.open(abs, 'wx')).close();
               break;
