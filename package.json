@@ -1,0 +1,13 @@
+{
+  "name": "myserver",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A personal desktop in the browser, running on your own server.",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server/index.js",
+    "reset-password": "node --disable-warning=ExperimentalWarning server/index.js reset-password",
+    "test": "node --disable-warning=ExperimentalWarning --test"
+  }
+}

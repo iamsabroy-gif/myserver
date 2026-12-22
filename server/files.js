@@ -1,0 +1,215 @@
+// Everything that touches the user's files. Paths from the browser are always
+// relative to the files folder and use "/"; "" is the top folder.
+import fs from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
+import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { randomUUID } from 'node:crypto';
+
+export class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const exists = (p) => fs.lstat(p).then(() => true, () => false);
+const isInside = (parent, child) => child === parent || child.startsWith(parent + path.sep);
+
+export async function openFiles(dataDir, store) {
+  const mk = async (name) => {
+    const dir = path.join(dataDir, name);
+    await fs.mkdir(dir, { recursive: true });
+    return fs.realpath(dir);
+  };
+  const root = await mk('files');
+  const trashDir = await mk('trash');
+  const tmpDir = await mk('tmp');
+  // Leftovers from uploads that were cut off by a restart.
+  for (const f of await fs.readdir(tmpDir)) await fs.rm(path.join(tmpDir, f), { force: true });
+
+  /** Turn a browser path into a real one, refusing anything that leaves the files folder. */
+  async function resolve(rel, { followLast = true } = {}) {
+    if (typeof rel !== 'string' || rel.includes('\0')) throw new HttpError(400, 'Invalid path');
+    const parts = rel.split('/').filter((p) => p && p !== '.');
+    const abs = path.join(root, ...parts);
+    if (parts.includes('..') || !isInside(root, abs)) throw new HttpError(400, 'Invalid path');
+    // A symlink could still point outside, so check the deepest part that exists.
+    let probe = followLast || abs === root ? abs : path.dirname(abs);
+    for (;;) {
+      const real = await fs.realpath(probe).catch(() => null);
+      if (real) {
+        if (!isInside(root, real)) throw new HttpError(403, 'That link points outside your files');
+        break;
+      }
+      // A dangling link would otherwise look like a path that doesn't exist yet.
+      if (await exists(probe)) throw new HttpError(403, 'That link is broken');
+      probe = path.dirname(probe);
+    }
+    return abs;
+  }
+
+  const relative = (abs) => path.relative(root, abs).split(path.sep).join('/');
+
+  async function resolveMovable(rel) {
+    const abs = await resolve(rel, { followLast: false });
+    if (abs === root || relative(abs) === 'Desktop') throw new HttpError(400, 'This folder can’t be moved or deleted');
+    if (!(await exists(abs))) throw new HttpError(404, `“${path.basename(abs)}” no longer exists`);
+    return abs;
+  }
+
+  /** "photo.jpg" → "photo (1).jpg" if the name is taken. */
+  async function freeName(abs) {
+    const { dir, name, ext } = path.parse(abs);
+    let candidate = abs;
+    for (let i = 1; await exists(candidate); i++) candidate = path.join(dir, `${name} (${i})${ext}`);
+    return candidate;
+  }
+
+  async function entry(abs) {
+    const s = await fs.stat(abs);
+    return { name: path.basename(abs), path: relative(abs), dir: s.isDirectory(), size: s.isDirectory() ? 0 : s.size, mtime: s.mtimeMs };
+  }
+
+  async function sizeOf(abs) {
+    const s = await fs.lstat(abs);
+    if (!s.isDirectory()) return s.size;
+    let total = 0;
+    for (const n of await fs.readdir(abs)) total += await sizeOf(path.join(abs, n));
+    return total;
+  }
+
+  return {
+    root,
+    resolve,
+
+    async list(rel) {
+      const abs = await resolve(rel);
+      const names = await fs.readdir(abs);
+      const items = await Promise.all(names.map((n) => entry(path.join(abs, n)).catch(() => null)));
+      return items.filter(Boolean);
+    },
+
+    async mkdir(rel) {
+      const abs = await resolve(rel);
+      if (await exists(abs)) throw new HttpError(409, `“${path.basename(abs)}” already exists`);
+      await fs.mkdir(abs, { recursive: true });
+      return entry(abs);
+    },
+
+    /**
+     * Save a request body to a file. It goes to a temporary file first, so a
+     * dropped connection never leaves a half-written file behind.
+     * overwrite=false picks a free name; ifMtime refuses to clobber newer changes.
+     */
+    async write(rel, stream, { overwrite = false, ifMtime = null } = {}) {
+      let abs = await resolve(rel, { followLast: false });
+      if (abs === root) throw new HttpError(400, 'Invalid path');
+      const tmp = path.join(tmpDir, randomUUID());
+      try {
+        await pipeline(stream, createWriteStream(tmp, { flags: 'wx' }));
+        await fs.mkdir(path.dirname(abs), { recursive: true });
+        if (overwrite) {
+          const old = await fs.stat(abs).catch(() => null);
+          if (old?.isDirectory()) throw new HttpError(409, 'A folder with that name already exists');
+          if (ifMtime !== null && old && old.mtimeMs !== ifMtime) {
+            throw new HttpError(409, 'This file was changed somewhere else since you opened it');
+          }
+          if (old) await fs.chmod(tmp, old.mode);
+        } else {
+          // Claim the name before moving into place: two uploads may want the same one.
+          for (;;) {
+            abs = await freeName(abs);
+            try {
+              await (await fs.open(abs, 'wx')).close();
+              break;
+            } catch (e) {
+              if (e.code !== 'EEXIST') throw e;
+            }
+          }
+        }
+        await fs.rename(tmp, abs);
+      } catch (e) {
+        await fs.rm(tmp, { force: true });
+        throw e;
+      }
+      return entry(abs);
+    },
+
+    async move(from, to) {
+      const src = await resolveMovable(from);
+      const dest = await resolve(to, { followLast: false });
+      if (src === dest) return entry(dest);
+      if (isInside(src, dest)) throw new HttpError(400, 'A folder can’t be moved into itself');
+      if (await exists(dest)) throw new HttpError(409, `“${path.basename(dest)}” already exists there`);
+      await fs.rename(src, dest);
+      return entry(dest);
+    },
+
+    async copy(from, toDir) {
+      const src = await resolve(from);
+      const dir = await resolve(toDir);
+      if (src === root || isInside(src, dir)) throw new HttpError(400, 'A folder can’t be copied into itself');
+      const dest = await freeName(path.join(dir, path.basename(src)));
+      await fs.cp(src, dest, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true });
+      return entry(dest);
+    },
+
+    async trash(rel) {
+      const abs = await resolveMovable(rel);
+      const s = await fs.lstat(abs);
+      const id = randomUUID();
+      const item = { id, path: relative(abs), dir: s.isDirectory(), size: await sizeOf(abs), deleted: Date.now() };
+      store.addTrash(item);
+      try {
+        await fs.rename(abs, path.join(trashDir, id));
+      } catch (e) {
+        store.removeTrash(id);
+        throw e;
+      }
+    },
+
+    async restore(id) {
+      const item = store.getTrash(id);
+      if (!item) throw new HttpError(404, 'That item is no longer in the trash');
+      const wanted = await resolve(item.path, { followLast: false });
+      await fs.mkdir(path.dirname(wanted), { recursive: true });
+      const dest = await freeName(wanted);
+      await fs.rename(path.join(trashDir, id), dest);
+      store.removeTrash(id);
+      return entry(dest);
+    },
+
+    async deleteForever(id) {
+      // Only ids we know about ever reach the filesystem.
+      if (!store.getTrash(id)) return;
+      await fs.rm(path.join(trashDir, id), { recursive: true, force: true });
+      store.removeTrash(id);
+    },
+
+    async search(query, limit = 50) {
+      const needle = query.trim().toLowerCase();
+      const found = [];
+      if (!needle) return found;
+      const queue = [root];
+      while (queue.length && found.length < limit) {
+        const dir = queue.shift();
+        for (const d of await fs.readdir(dir, { withFileTypes: true }).catch(() => [])) {
+          const abs = path.join(dir, d.name);
+          if (d.isDirectory()) queue.push(abs); // links are not followed, so no loops
+          if (d.name.toLowerCase().includes(needle)) {
+            const e = await entry(abs).catch(() => null);
+            if (e) found.push(e);
+            if (found.length >= limit) break;
+          }
+        }
+      }
+      return found;
+    },
+
+    async disk() {
+      const s = await fs.statfs(root);
+      return { free: s.bavail * s.bsize, total: s.blocks * s.bsize };
+    },
+  };
+}
