@@ -438,6 +438,7 @@ export async function createApp({ dataDir, terminal = false, browser: browserOpt
 
     'GET /api/browser': () => browser.status(),
     'POST /api/browser': (req) => browser.ticket(cookieToken(req)),
+    'POST /api/browser/install': () => browser.install(),
     'POST /api/browser/clear': () => browser.clear(),
     'GET /api/browser/history': (req, res, url) => browser.history(url),
     'POST /api/browser/forget': async (req) => { await browser.forget((await readJson(req)).url); },

@@ -47,7 +47,7 @@ const ticket = async () => (await (await call('POST', '/api/browser', {})).json(
 
 before(async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'myserver-b-'));
-  app = await createApp({ dataDir: dir });
+  app = await createApp({ dataDir: dir, browser: { chrome: findChrome() } });
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${app.server.address().port}`;
   const r = await call('POST', '/api/setup', { code: app.store.setupCode(), password: 'correct horse battery' }, { cookie: '' });

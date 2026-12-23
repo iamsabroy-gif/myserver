@@ -7,6 +7,7 @@ import { Readable } from 'node:stream';
 import path from 'node:path';
 import { HttpError } from './files.js';
 import { CAPTURE, findChrome, hasScreen, openChrome, showChrome } from './chrome.js';
+import { ownChrome } from './getchrome.js';
 import { acceptSocket } from './ws.js';
 import { openHistory, fileFor, pictureType } from './webhistory.js';
 
@@ -77,9 +78,12 @@ const SCRIPT = `(${inPage})()`;
 // Only the page itself knows what's selected in it. Passwords stay there.
 const SELECTED = `(() => { let d = document; try { while (d.activeElement?.contentDocument) d = d.activeElement.contentDocument; } catch {} const a = d.activeElement; if (/^(INPUT|TEXTAREA)$/.test(a?.tagName) && a.type !== 'password' && a.selectionStart !== null) return a.value.slice(a.selectionStart, a.selectionEnd); return String(d.getSelection()); })()`;
 
-export function openBrowser({ dataDir, files, enabled = true, socket = null, validSession }) {
+export function openBrowser({ dataDir, files, enabled = true, socket = null, validSession, chrome: given = process.env.CHROME_PATH, source }) {
   // With a container of its own, Chrome and the server share only this one folder.
   const dir = socket ? path.dirname(socket) : path.join(dataDir, 'browser');
+  // Chrome is the server's own copy, unless someone says otherwise or there's none for this kind of computer.
+  const own = ownChrome(path.join(dir, 'app'), source);
+  const program = () => given || own.find() || (own.possible ? null : findChrome());
   const history = openHistory(fileFor(dataDir));
   const remembered = path.join(dataDir, 'browser-tabs.json');
   const tickets = new Map(), clients = new Set(), tabs = new Map(), sessions = new Map(), shut = new Map(), wanted = new Map(), going = new Map();
@@ -111,7 +115,9 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
     return (starting ??= (async () => {
       await fs.mkdir(path.join(dir, 'down'), { recursive: true });
       await history.load();
-      const c = await openChrome({ dir, socket, onEvent, onEnd: (why) => { if (chrome === c || !chrome) ended(why); } });
+      if (!socket && !given && !real) await own.tidy();
+      const c = await openChrome({ exe: socket ? null : program(), dir, socket, onEvent, onEnd: (why) => { if (chrome === c || !chrome) ended(why); } });
+      if (!socket && !given) own.refresh();
       const v = await c.send('Browser.getVersion');
       agent = v.userAgent.replace('HeadlessChrome', 'Chrome');
       mac = /Macintosh/.test(agent);
@@ -534,7 +540,7 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
     await chrome?.send('Extensions.uninstall', { id: CAPTURE.id }).catch(() => {});
     await halt();
     if (stopped) return;
-    const p = real = showChrome(findChrome(), dir, webAddress(url) ?? 'about:blank');
+    const p = real = showChrome(program(), dir, webAddress(url) ?? 'about:blank');
     const over = () => { if (real !== p) return; real = null; for (const c of clients) c.ws.send({ t: 'back' }); };
     p.on('error', over);
     p.on('exit', over);
@@ -623,7 +629,12 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
   const timer = setInterval(check, 10_000);
   timer.unref();
   return {
-    status: () => (!enabled ? { ready: false, why: 'off' } : (socket ? existsSync(socket) : findChrome()) ? { ready: true } : { ready: false, why: 'missing' }),
+    status: () => (!enabled ? { ready: false, why: 'off' } : socket ? { ready: existsSync(socket), why: 'missing' } : program() ? { ready: true }
+      : own.possible ? { ready: false, why: 'install', ...own.status() } : { ready: false, why: 'missing' }),
+    install() {
+      if (!enabled || socket || given || !own.possible) throw new HttpError(400, 'Nothing to install here');
+      own.install().catch(() => {}); // status() tells how it goes
+    },
     /** Lets the page connect once, within 30 seconds. Getting one takes a request that no other site can make. */
     ticket(token) {
       if (!enabled) throw new HttpError(403, 'The browser is turned off');
@@ -670,6 +681,6 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
       await history.clear();
       await fs.rm(remembered, { force: true });
     },
-    async close() { stopped = true; clearInterval(timer); clearTimeout(idle); for (const c of clients) c.ws.close(1001); await halt(); await offScreen(); },
+    async close() { stopped = true; clearInterval(timer); clearTimeout(idle); for (const c of clients) c.ws.close(1001); await own.close(); await halt(); await offScreen(); },
   };
 }

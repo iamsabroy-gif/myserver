@@ -328,7 +328,8 @@ export const openBrowser = appWindow('browser', ({ id = crypto.randomUUID() } = 
     let ticket;
     try {
       const s = await api.get('/api/browser');
-      if (!s.ready) return setUp(s.why);
+      if (!s.ready) return s.why === 'install' ? getIt(s) : setUp(s.why);
+      if (cover.querySelector('progress')) tell('Starting the browser…');
       ({ ticket } = await api.post('/api/browser', {}));
     } catch { return wait(); }
     if (closed) return;
@@ -362,6 +363,20 @@ export const openBrowser = appWindow('browser', ({ id = crypto.randomUUID() } = 
     tell(tries ? 'Can’t reach the server. Trying again…' : 'Connecting…');
     // Not while the screen is locked: it would only be refused.
     retry = setTimeout(function next() { if (document.documentElement.classList.contains('locked')) { retry = setTimeout(next, 1000); return; } connect(); }, Math.min(15_000, 500 * 2 ** tries++));
+  }
+  /** The server gets its own copy of Chrome, once. */
+  function getIt(s) {
+    tell('');
+    const go = async () => { try { await api.post('/api/browser/install', {}); } catch (e) { toast(e.message, { error: true }); } connect(); };
+    if (!s.installing) {
+      return cover.replaceChildren(h('h2', {}, 'Set up Browser'), h('p', {}, s.failed || 'Your server downloads its own browser from Google, about 200 MB, and keeps it up to date. You don’t need Chrome on your computer.'),
+        h('button.primary', { type: 'button', onclick: go }, s.failed ? 'Try again' : 'Install'));
+    }
+    const { doing, got, total } = s.installing, mb = (n) => Math.round(n / 1e6);
+    cover.replaceChildren(h('h2', {}, 'Installing Browser…'), h('progress', doing === 'download' && total ? { max: total, value: got, 'aria-label': 'Download' } : { 'aria-label': 'Working' }),
+      h('p', {}, doing === 'unpack' ? 'Unpacking. This takes a moment.' : total ? `${mb(got)} of ${mb(total)} MB` : 'Starting the download'));
+    tries = 1; // don't flash "Starting…" at each look
+    retry = setTimeout(connect, 700);
   }
   function setUp(why) {
     tell('');

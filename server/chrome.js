@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const MAC = ['Google Chrome', 'Chromium', 'Microsoft Edge', 'Brave Browser'];
 const LINUX = ['google-chrome-stable', 'google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge', 'brave-browser'];
 
-/** Where Chrome is on this computer, or null. */
+/** A Chrome that's installed on this computer, or null. The server normally uses its own, see getchrome.js. */
 export function findChrome() {
   if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
   const all = process.platform === 'darwin' ? ['/Applications', `${process.env.HOME}/Applications`].flatMap((d) => MAC.map((n) => `${d}/${n}.app/Contents/MacOS/${n}`))
@@ -52,7 +52,7 @@ export function runChrome(exe, dir) {
 }
 
 /** Connects to Chrome, here or in a container of its own. Returns {send(method, params, session), on(event), closed} */
-export async function openChrome({ dir, socket, onEvent, onEnd }) {
+export async function openChrome({ exe, dir, socket, onEvent, onEnd }) {
   let out, into, stop, exited, why = () => 'Chrome stopped.';
   if (socket) {
     const s = net.connect(socket);
@@ -60,7 +60,6 @@ export async function openChrome({ dir, socket, onEvent, onEnd }) {
     out = into = s;
     stop = () => s.destroy();
   } else {
-    const exe = findChrome();
     if (!exe) throw new Error('Chrome isn’t installed on this server');
     const p = runChrome(exe, dir);
     [out, into, why] = [p.toChrome, p.fromChrome, p.why];

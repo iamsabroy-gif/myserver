@@ -106,8 +106,10 @@ The model it uses needs an Anthropic organization with 30-day data retention.
 A real Chrome that runs on the server. Its picture comes to the window on your desktop, and your clicks and typing
 go back. So websites see your server, not the device you're using, and your tabs and sign-ins are the same everywhere.
 
-It needs Google Chrome, Chromium, Edge or Brave on the computer the server runs on. If you have one, there's nothing
-to set up. It uses its own profile in `data/browser`, separate from the Chrome you use yourself.
+You don't need Chrome on your computer. The first time you open Browser, click **Install**: the server downloads its own
+copy from Google (Chrome for Testing, about 200 MB, 400 MB unpacked) into `data/browser`, and looks for a new version once
+a day. To remove it with everything in it, stop the server and delete that folder. On a Linux server without a desktop,
+Chrome may need a few system libraries, or Ubuntu may block its sandbox. Docker has all of that sorted out.
 
 With Docker, Chrome runs in a container of its own that can't see your files:
 
@@ -132,7 +134,7 @@ docker compose --profile browser up -d --build
   about 1 GB of memory, so a VPS should have 4 GB.
 - History and open tabs are in `data/browser-history.json` and `data/browser-tabs.json`. Backups don't include them or the profile.
 
-Settings, as environment variables: `BROWSER=0` turns it off, `CHROME_PATH` says where Chrome is. If Chrome's sandbox can't
+Settings, as environment variables: `BROWSER=0` turns it off, `CHROME_PATH` uses a Chrome you installed yourself instead. If Chrome's sandbox can't
 start on your server, fix that rather than setting `BROWSER_SANDBOX=off`: without it, a bad web page that breaks out of
 Chrome can reach everything the server can.
 
