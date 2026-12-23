@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import path from 'node:path';
 import { HttpError } from './files.js';
-import { findChrome, openChrome } from './chrome.js';
+import { CAPTURE, findChrome, hasScreen, openChrome, showChrome } from './chrome.js';
 import { acceptSocket } from './ws.js';
 import { openHistory, fileFor, pictureType } from './webhistory.js';
 
@@ -64,6 +64,7 @@ function inPage() {
   const typing = (el) => !!el && (el.isContentEditable || el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !/^(button|submit|reset|checkbox|radio|range|color|file|image)$/.test(el.type)));
   addEventListener('focusin', (e) => tell({ t: 'field', on: typing(e.composedPath()[0]) }), true);
   addEventListener('focusout', (e) => { if (!e.relatedTarget) tell({ t: 'field', on: false }); }, true);
+  addEventListener('playing', (e) => { const r = e.target.tagName === 'VIDEO' && e.target.getBoundingClientRect(); if (r && r.width * r.height > 30_000) tell({ t: 'playing' }); }, true);
   addEventListener('contextmenu', (e) => {
     if (e.defaultPrevented) return;
     e.preventDefault();
@@ -83,6 +84,8 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
   const remembered = path.join(dataDir, 'browser-tabs.json');
   const tickets = new Map(), clients = new Set(), tabs = new Map(), sessions = new Map(), shut = new Map(), wanted = new Map(), going = new Map();
   let chrome = null, starting = null, mac = false, agent = '', idle = null, lastWin = null, downs = [], saved = null, stopped = false;
+
+  let cap = null, real = null, numbers = 0;
 
   // ---- which tabs each window had, to bring them back after a restart
   const load = async () => (saved ??= await fs.readFile(remembered, 'utf8').then(JSON.parse).catch(() => ({})));
@@ -115,19 +118,23 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
       await c.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
       await c.send('Target.setDiscoverTargets', { discover: true });
       await c.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: path.join(dir, 'down'), eventsEnabled: true });
-      return (chrome = c);
+      chrome = c;
+      // Pages come first. If this takes long, sound starts working a little later.
+      const heard = listen().catch((e) => { cap = null; if (chrome === c) console.error('Browser has no sound:', e.message); });
+      await Promise.race([heard, new Promise((r) => { setTimeout(r, 5000); })]);
+      return c;
     })().finally(() => { starting = null; }));
   }
   function ended(why) {
-    chrome = null;
+    chrome = cap = null;
     for (const m of [tabs, sessions, wanted, going, shownIn, shut]) m.clear();
-    for (const c of clients) { c.ready = false; c.held = null; c.ws.send({ t: 'gone', why }); }
+    for (const c of clients) { c.ready = false; c.held = null; if (!real) c.ws.send({ t: 'gone', why }); }
   }
   async function halt() {
     await write();
     await history.save();
     const c = chrome;
-    chrome = null;
+    chrome = cap = null;
     await c?.close();
     ended('Chrome was closed.');
   }
@@ -136,6 +143,68 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
     // Tabs come back from their addresses, so nothing much is lost by freeing the memory.
     if (!clients.size && chrome) { idle = setTimeout(() => { if (!clients.size) halt(); }, IDLE); idle.unref(); }
   };
+
+  // ---- sound and video. Our own extension in server/capture gets them from Chrome.
+  async function listen() {
+    // A normal window of the same profile switches it off and remembers that, so it starts afresh.
+    await chrome.send('Extensions.uninstall', { id: CAPTURE.id }).catch(() => {});
+    const { id } = await chrome.send('Extensions.loadUnpacked', { path: CAPTURE.path });
+    const { targetId } = await chrome.send('Target.createTarget', { url: `chrome-extension://${id}/capture.html`, newWindow: true });
+    const tab = tabs.get(targetId);
+    tabs.delete(targetId);
+    cap = { session: tab.session };
+    for (let i = 0; ; i++) { // until its script is there
+      const r = await chrome.send('Runtime.evaluate', { expression: 'typeof film' }, cap.session).catch(() => null);
+      if (r?.result?.value === 'function') break;
+      if (i > 50) throw new Error('The capture page didn’t load');
+      await new Promise((w) => { setTimeout(w, 50); });
+    }
+    chrome.tell('Runtime.addBinding', { name: 'toServer' }, cap.session);
+  }
+  const tellCap = (fn, ...a) => { if (cap) chrome?.tell('Runtime.evaluate', { expression: `${fn}(${a.map((x) => JSON.stringify(x)).join()})` }, cap.session); };
+  const KINDS = { key: 1, delta: 2, opus: 3, pcm: 4 };
+  /** What goes to the device: kind, tab, sound rate, time in ms, and then the data. */
+  function packet(kind, tab, m) {
+    const head = Buffer.alloc(15);
+    head[0] = KINDS[kind];
+    head.writeUInt16BE(tab.no, 1);
+    head.writeUInt32BE(m.rate ?? 0, 3);
+    head.writeDoubleBE(m.at, 7);
+    return Buffer.concat([head, Buffer.from(m.d, 'base64')]);
+  }
+  function captured(m) {
+    if (m.t === 'trouble') return console.error('Browser sound and video:', text(m.why, 300));
+    const tab = tabs.get(m.id), c = tab && clientOf(tab.win);
+    if (!tab) return;
+    if (m.t === 'audible') { tab.audible = m.on; return list(tab.win); }
+    if (m.t === 'opus' || m.t === 'pcm') { if (c?.ready && !tab.muted && c.ws.waiting < 1e6) c.ws.send(packet(m.t, tab, m)); return; }
+    if (!tab.film) return;
+    if (m.t === 'novideo') { tab.noFilm = true; return photo(tab); }
+    if (m.t === 'still') return photo(tab);
+    if (!c?.ready || shownIn.get(tab.win) !== tab.id) return;
+    if (m.t === 'filming') { tab.film = { sent: 0, live: false }; c.ws.send({ t: 'film', no: tab.no, codec: m.codec, w: m.w, h: m.h }); }
+    if (m.t === 'video') {
+      if (!tab.film.live) { tab.film.live = true; chrome.tell('Page.stopScreencast', {}, tab.session); c.held = c.next = null; }
+      tab.film.sent++;
+      c.ws.send(packet(m.key ? 'key' : 'delta', tab, m));
+    }
+  }
+  /** Changes from single pictures to video, for as long as there's a lot of movement. */
+  function film(tab) {
+    const c = clientOf(tab.win);
+    if (!cap || tab.film || tab.noFilm || !c?.codecs.length || c.paused || shownIn.get(tab.win) !== tab.id) return;
+    tab.film = { sent: 0, live: false };
+    tellCap('film', tab.id, c.codecs);
+  }
+  /** And back: single pictures are sharper. */
+  function photo(tab, start = true) {
+    if (!tab?.film) return;
+    tab.film = null;
+    clientOf(tab.win)?.ws.send({ t: 'photo' });
+    tab.drawn = [];
+    tellCap('film', tab.id, null);
+    if (start && shownIn.get(tab.win) === tab.id) cast(tab);
+  }
 
   // ---- what Chrome tells
   async function prepare(session, tab) {
@@ -146,6 +215,9 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
     t('Runtime.addBinding', { name: 'toServer', executionContextName: WORLD });
     t('Page.addScriptToEvaluateOnNewDocument', { source: SCRIPT, worldName: WORLD, runImmediately: true });
     t('Page.setInterceptFileChooserDialog', { enabled: true });
+    if (session === tab.session) t('FedCm.enable', { disableRejectionDelay: true });
+    // Nobody can touch a key or a fingerprint reader here, so sites should offer another way right away.
+    t('WebAuthn.enable', { enableUI: false });
     personal(session, tab.win ?? lastWin);
     t('Runtime.runIfWaitingForDebugger');
   }
@@ -160,6 +232,7 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
 
   function onEvent(method, p, session) {
     if (!chrome && !starting) return; // it's closing
+    if (cap && session === cap.session) { if (method === 'Runtime.bindingCalled') captured(JSON.parse(p.payload)); return; }
     if (method === 'Target.attachedToTarget') return attached(p, session);
     if (method === 'Target.detachedFromTarget') { sessions.delete(p.sessionId); return; }
     if (method === 'Target.targetDestroyed') return gone(p.targetId);
@@ -183,10 +256,18 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
       try { m = JSON.parse(text(p.payload, 1e6)); } catch { return; }
       if (m?.t === 'title' && main) { tab.title = text(m.v, 200); if (!tab.failed) history.rename(tab.url, tab.title); return list(tab.win); }
       if (m?.t === 'icon' && main) return siteIcon(tab, text(m.v, 200_000)).catch(() => {});
+      if (m?.t === 'playing') { if (shownIn.get(tab.win) === tab.id) film(tab); return; }
       if (!['cursor', 'select', 'menu', 'field', 'over'].includes(m?.t)) return;
       if (m.t === 'select') tab.list = { session, context: p.executionContextId };
       for (const c of watching(tab)) c.ws.send(m);
     }
+    // "Continue with Google" and the like, when the browser itself asks which account.
+    if (method === 'FedCm.dialogShown') {
+      if (p.dialogType === 'AutoReauthn') return;
+      tab.accounts = { t: 'accounts', id: p.dialogId, kind: p.dialogType, title: text(p.title, 300), about: text(p.subtitle, 300), list: (p.accounts ?? []).slice(0, 20).map((a) => ({ name: text(a.name, 200), email: text(a.email, 200) })) };
+      for (const c of watching(tab)) c.ws.send(tab.accounts);
+    }
+    if (method === 'FedCm.dialogClosed') { tab.accounts = null; for (const c of watching(tab)) c.ws.send({ t: 'accounts' }); }
     if (method === 'Page.javascriptDialogOpening') { tab.dialog = { t: 'dialog', session, type: p.type, message: text(p.message), value: text(p.defaultPrompt), site: p.url && URL.canParse(p.url) ? new URL(p.url).host : '' }; ask(tab); }
     if (method === 'Page.javascriptDialogClosed') tab.dialog = null;
     if (method === 'Page.fileChooserOpened') { tab.picker = { session, node: p.backendNodeId }; for (const c of watching(tab)) c.ws.send({ t: 'pick' }); }
@@ -197,7 +278,7 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
     const from = sessions.get(parent);
     if (i.type === 'page') {
       const opener = tabs.get(i.openerId);
-      const tab = { id: i.targetId, session: sessionId, win: wanted.get(i.targetId) ?? opener?.win ?? null, url: i.url, title: '', loading: false, back: false, forward: false };
+      const tab = { id: i.targetId, session: sessionId, win: wanted.get(i.targetId) ?? opener?.win ?? null, url: i.url, title: '', no: (numbers = (numbers + 1) % 65536), drawn: [], loading: false, back: false, forward: false };
       tabs.set(tab.id, tab);
       sessions.set(sessionId, tab);
       prepare(sessionId, tab);
@@ -223,6 +304,7 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
     if (!tab) return;
     const mine = ofWin(tab.win), at = mine.indexOf(tab);
     tabs.delete(id);
+    tellCap('drop', id);
     sessions.delete(tab.session);
     if (!tab.win) return;
     if (webAddress(tab.url)) shut.set(tab.win, [...(shut.get(tab.win) ?? []), { url: tab.url, at }].slice(-20));
@@ -270,7 +352,7 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
   }
   let icons = 0; // counts up when one changes, so that devices ask again
   function list(w) {
-    const m = { t: 'tabs', shown: shownIn.get(w), icons, list: ofWin(w).map(({ id, url, title, loading, back, forward, crashed, zoom }) => ({ zoom: zoom ?? 1, id, url: text(/^(https?|about):/.test(url) ? url : ''), title: text(title, 200), loading, back, forward, crashed })) };
+    const m = { t: 'tabs', shown: shownIn.get(w), icons, list: ofWin(w).map(({ id, url, title, loading, back, forward, crashed, zoom, audible, muted, no }) => ({ no, audible, muted, zoom: zoom ?? 1, id, url: text(/^(https?|about):/.test(url) ? url : ''), title: text(title, 200), loading, back, forward, crashed })) };
     for (const c of clients) if (c.win === w) c.ws.send(m);
   }
 
@@ -288,6 +370,10 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
     const who = watching(tab).filter((c) => !c.paused);
     const next = () => chrome?.tell('Page.screencastFrameAck', { sessionId }, tab.session);
     if (!who.length) return next();
+    if (tab.film?.live) return next();
+    const now = Date.now();
+    tab.drawn = [...tab.drawn.filter((t) => t > now - 1000), now];
+    if (tab.drawn.length > 12) film(tab);
     const jpeg = Buffer.from(data, 'base64');
     for (const c of who) { if (c.out < 2) { c.out++; c.ws.send(jpeg); } else c.held = jpeg; }
     if (who.some((c) => c.out < 2)) next();
@@ -310,17 +396,21 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
     t('Emulation.setFocusEmulationEnabled', { enabled: true });
     t('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: c.dark ? 'dark' : 'light' }] });
     t('Page.stopScreencast');
+    tellCap('size', tab.id, Math.round(c.w * c.dpr), Math.round(c.h * c.dpr));
+    if (c.paused) return photo(tab, false);
+    if (tab.film?.live) return; // size() above starts it again with the new size
     if (!c.paused) t('Page.startScreencast', { format: 'jpeg', quality: 80, maxWidth: Math.round(c.w * c.dpr), maxHeight: Math.round(c.h * c.dpr) });
   }
   function show(w, id) {
     const tab = tabs.get(id), old = tabs.get(shownIn.get(w));
     if (!tab || tab.win !== w) return;
-    if (old && old !== tab) { chrome?.tell('Page.stopScreencast', {}, old.session); if (!tab.opener) tab.opener = old.id; }
+    if (old && old !== tab) { photo(old, false); chrome?.tell('Page.stopScreencast', {}, old.session); if (!tab.opener) tab.opener = old.id; }
     shownIn.set(w, id);
     chrome?.tell('Target.activateTarget', { targetId: id });
     cast(tab);
     list(w);
     ask(tab);
+    if (tab.accounts) for (const c of watching(tab)) c.ws.send(tab.accounts);
     remember();
   }
   async function newTab(w, url = '', front = true) {
@@ -437,6 +527,29 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
     return wipe && [wipe[by]];
   }
 
+  /** Sign in on the server's own screen, for sites that don't accept a Chrome without a window. */
+  async function onScreen(url) {
+    if (!hasScreen() || socket || real) return;
+    real = 'starting';
+    await chrome?.send('Extensions.uninstall', { id: CAPTURE.id }).catch(() => {});
+    await halt();
+    if (stopped) return;
+    const p = real = showChrome(findChrome(), dir, webAddress(url) ?? 'about:blank');
+    const over = () => { if (real !== p) return; real = null; for (const c of clients) c.ws.send({ t: 'back' }); };
+    p.on('error', over);
+    p.on('exit', over);
+    for (const c of clients) c.ws.send({ t: 'onscreen' });
+  }
+  async function offScreen() {
+    const p = real;
+    if (!p?.kill) return;
+    const done = new Promise((ok) => { p.once('exit', ok); });
+    p.kill(); // Chrome saves everything first
+    const hard = setTimeout(() => p.kill('SIGKILL'), 8000);
+    await done;
+    clearTimeout(hard);
+  }
+
   const views = (c, m) => { c.w = Math.round(num(m.w, 200, 4000, 1000)); c.h = Math.round(num(m.h, 150, 4000, 700)); c.dpr = num(m.dpr, 1, 2, 1); c.dark = m.dark === true; c.touch = m.touch === true; };
   async function hello(c, m) {
     if (!/^[\w-]{8,64}$/.test(m.win)) throw new Error('Invalid request');
@@ -444,13 +557,18 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
     c.lang = /^[\w,;=.\- ]{2,200}$/.test(m.lang) ? m.lang : undefined;
     c.zone = /^[\w/+-]{2,60}$/.test(m.zone) ? m.zone : undefined;
     views(c, m);
+    c.codecs = (Array.isArray(m.codecs) ? m.codecs : []).filter((x) => /^[\w.]{3,30}$/.test(x)).slice(0, 5);
+    if (real) return c.ws.send({ t: 'onscreen' });
     lastWin = c.win;
     clearTimeout(idle);
     await Promise.all([load(), start()]);
     // One device at a time. Two of different sizes would pull the page back and forth.
     for (const o of clients) if (o !== c && o.win === c.win) o.ws.close(4001);
     c.ready = true;
+    tellCap('plainSound', m.opus !== true);
+    c.ws.send({ t: 'can', screen: hasScreen() && !socket });
     tellDowns();
+    for (const t of ofWin(c.win)) { photo(t, false); t.noFilm = false; }
     if (ofWin(c.win).length) return show(c.win, shownIn.get(c.win) ?? ofWin(c.win)[0].id);
     const before = m.fresh ? null : saved[c.win];
     if (before?.urls?.length) {
@@ -462,11 +580,13 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
   async function message(c, m) {
     if (m.t === 'hello') return hello(c, m);
     if (m.t === 'ack') return taken(c);
+    if (m.t === 'offscreen') return offScreen();
     if (!c.ready || !chrome) return;
     lastWin = c.win;
     const tab = tabs.get(shownIn.get(c.win)), one = tabs.get(m.tab)?.win === c.win ? tabs.get(m.tab) : null;
     if (m.t === 'new') return newTab(c.win, m.url, m.front !== false);
     if (m.t === 'show') return one && show(c.win, one.id);
+    if (m.t === 'mute' && one) { one.muted = !one.muted; return list(c.win); }
     if (m.t === 'close') return one && chrome.tell('Target.closeTarget', { targetId: one.id });
     if (m.t === 'end') { for (const t of ofWin(c.win)) chrome.tell('Target.closeTarget', { targetId: t.id }); await load(); delete saved[c.win]; for (const t of ofWin(c.win)) t.win = null; shownIn.delete(c.win); remember(); return; }
     if (m.t === 'move' && one) { const mine = ofWin(c.win).filter((t) => t !== one); moveAfter(one, mine[num(m.to, 0, mine.length) - 1] ?? null); remember(); return list(c.win); }
@@ -474,6 +594,11 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
     if (m.t === 'cancel') { const d = going.get(m.id); if (d) { d.stopped = true; chrome.tell('Browser.cancelDownload', { guid: d.guid }); } return; }
     if (m.t === 'forget') { downs = downs.filter((d) => d.state === 'going'); return tellDowns(); }
     if (!tab) return;
+    if (m.t === 'got') { if (tab.film?.live) tellCap('got', tab.id, num(m.n, 0, tab.film.sent) | 0); return; }
+    if (m.t === 'key') { if (tab.film) tellCap('film', tab.id, c.codecs); return; }
+    if (m.t === 'novideo') { c.codecs = []; return photo(tab); }
+    if (m.t === 'account') { const a = tab.accounts; tab.accounts = null; if (!a || a.id !== m.id) return; if (m.i >= 0 && a.kind === 'AccountChooser') return chrome.tell('FedCm.selectAccount', { dialogId: a.id, accountIndex: num(m.i, 0, a.list.length - 1) | 0 }, tab.session); if (m.i >= 0 && a.kind === 'ConfirmIdpLogin') return chrome.tell('FedCm.clickDialogButton', { dialogId: a.id, dialogButton: 'ConfirmIdpLoginContinue' }, tab.session); return chrome.tell('FedCm.dismissDialog', { dialogId: a.id, triggerCooldown: false }, tab.session); }
+    if (m.t === 'screen') return onScreen(tab.url);
     if (m.t === 'pdf') return webAddress(tab.url) ? savePdf(tab) : undefined;
     if (m.t === 'zoom') { if (!webAddress(tab.url)) return; const i = ZOOMS.indexOf(tab.zoom ?? 1); tab.zoom = m.by ? ZOOMS[num(i + Math.sign(m.by), 0, ZOOMS.length - 1)] : 1; history.setZoom(tab.url, tab.zoom); cast(tab); return list(c.win); }
     if (m.t === 'size') { views(c, m); return cast(tab); }
@@ -512,14 +637,14 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
       tickets.delete(url.searchParams.get('ticket'));
       const ws = t && t.until > Date.now() && t.token === token && validSession(token) && acceptSocket(req, sock, head);
       if (!ws) return sock.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-      const c = { ws, token, win: null, out: 0, held: null, next: null, paused: false, ready: false };
+      const c = { ws, token, codecs: [], win: null, out: 0, held: null, next: null, paused: false, ready: false };
       clients.add(c);
       ws.onmessage = (m) => message(c, m).catch((e) => ws.send({ t: m.t === 'hello' ? 'gone' : 'error', why: e instanceof HttpError || chrome || m.t === 'hello' ? e.message : 'Chrome stopped.' }));
       ws.onclose = () => {
         clients.delete(c);
         c.next?.();
         const tab = tabs.get(shownIn.get(c.win));
-        if (tab && !clientOf(c.win)) chrome?.tell('Page.stopScreencast', {}, tab.session);
+        if (tab && !clientOf(c.win)) { photo(tab, false); chrome?.tell('Page.stopScreencast', {}, tab.session); }
         rest();
       };
     },
@@ -537,6 +662,7 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
     },
     /** Cookies, sign-ins, history and open tabs. */
     async clear() {
+      await offScreen();
       await halt();
       for (const f of await fs.readdir(path.join(dir, 'profile')).catch(() => [])) await fs.rm(path.join(dir, 'profile', f), { recursive: true, force: true, maxRetries: 5 });
       saved = {};
@@ -544,6 +670,6 @@ export function openBrowser({ dataDir, files, enabled = true, socket = null, val
       await history.clear();
       await fs.rm(remembered, { force: true });
     },
-    async close() { stopped = true; clearInterval(timer); clearTimeout(idle); for (const c of clients) c.ws.close(1001); await halt(); },
+    async close() { stopped = true; clearInterval(timer); clearTimeout(idle); for (const c of clients) c.ws.close(1001); await halt(); await offScreen(); },
   };
 }

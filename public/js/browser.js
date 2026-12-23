@@ -6,6 +6,7 @@ import { doc as marks, address, openBookmarks } from './bookmarks.js';
 import { chooseFile } from './thirdparty.js';
 import { openFiles } from './files.js';
 import { copyText } from './share.js';
+import { abilities, webPlayer } from './webplayer.js';
 
 const SEARCH = { DuckDuckGo: 'https://duckduckgo.com/?q=', Google: 'https://www.google.com/search?q=', Bing: 'https://www.bing.com/search?q=', Startpage: 'https://www.startpage.com/sp/search?query=' };
 const engine = () => (Object.hasOwn(SEARCH, localStorage.getItem('search-engine') ?? '') ? localStorage.getItem('search-engine') : 'DuckDuckGo');
@@ -143,10 +144,13 @@ export const openBrowser = appWindow('browser', ({ id = crypto.randomUUID() } = 
       { label: `${marksShown() ? 'Hide' : 'Show'} the bookmarks bar`, run: () => { localStorage.setItem('web-marks', marksShown() ? 'off' : 'on'); drawMarks(); } }, null,
       { label: 'Zoom in', keys: `${z}%  ${apple ? '⌘' : 'Ctrl '}+`, disabled: !web, run: () => send({ t: 'zoom', by: 1 }) }, { label: 'Zoom out', keys: `${apple ? '⌘' : 'Ctrl '}−`, disabled: !web, run: () => send({ t: 'zoom', by: -1 }) }, null,
       { label: 'Find on this page…', keys: apple ? '⌘F' : 'Ctrl F', disabled: !web, run: find }, { label: 'Save page as PDF', disabled: !web, run: () => { send({ t: 'pdf' }); } },
-      { label: 'Copy the address', disabled: !web, run: () => copyText(here()) }, { label: 'Open on this device', disabled: !web, run: () => window.open(here(), '_blank', 'noopener,noreferrer') }, null,
+      { label: 'Copy the address', disabled: !web, run: () => copyText(here()) }, ...(screen ? [{ label: 'Sign in on the server’s screen…', disabled: !web, run: onServer }] : []), { label: 'Open on this device', disabled: !web, run: () => window.open(here(), '_blank', 'noopener,noreferrer') }, null,
       { label: `Search engine: ${engine()}`, run: () => open(Object.keys(SEARCH).map((n) => ({ label: `${n === engine() ? '✓ ' : ''}${n}`, run: () => { localStorage.setItem('search-engine', n); inside = null; draw(); } }))) },
       { label: 'Clear browsing data…', danger: true, run: wipe },
     ]);
+  }
+  async function onServer() {
+    if (await confirmBox({ title: 'Sign in on the server’s screen?', text: 'For sites that don’t let you sign in here. This page opens in a normal Chrome window on the computer the server runs on. Sign in there, then come back. Your tabs here close for a moment and return.', buttons: [{ label: 'Open there', value: true }] })) send({ t: 'screen' });
   }
   async function wipe() {
     if (!(await confirmBox({ title: 'Clear browsing data?', text: 'This signs you out of every website in this browser, and clears its history and open tabs. Downloads and bookmarks stay.', buttons: [{ label: 'Clear', value: true, danger: true }] }))) return;
@@ -233,8 +237,8 @@ export const openBrowser = appWindow('browser', ({ id = crypto.randomUUID() } = 
   function tabFor(t) {
     let s = shapes.get(t.id);
     if (!s) {
-      const pic = h('span.web-pic', {}), label = h('span', {}), b = h('button', { type: 'button', role: 'tab' }, pic, label), shut = iconButton('close', 'Close tab', () => send({ t: 'close', tab: t.id }));
-      const el = h('div.web-tab', { onauxclick: (e) => { if (e.button === 1) send({ t: 'close', tab: t.id }); }, onmousedown: (e) => { if (e.button === 1) e.preventDefault(); }, oncontextmenu: (e) => { e.preventDefault(); e.stopPropagation(); tabMenu(t.id, e); } }, b, shut);
+      const pic = h('span.web-pic', {}), label = h('span', {}), loud = iconButton('sound', 'Mute tab', () => send({ t: 'mute', tab: t.id })), b = h('button', { type: 'button', role: 'tab' }, pic, label), shut = iconButton('close', 'Close tab', () => send({ t: 'close', tab: t.id }));
+      const el = h('div.web-tab', { onauxclick: (e) => { if (e.button === 1) send({ t: 'close', tab: t.id }); }, onmousedown: (e) => { if (e.button === 1) e.preventDefault(); }, oncontextmenu: (e) => { e.preventDefault(); e.stopPropagation(); tabMenu(t.id, e); } }, b, loud, shut);
       const front = () => { if (shown !== t.id || inside === 'history') { inside = null; send({ t: 'show', tab: t.id }); } if (!touch) keys.focus(); };
       b.addEventListener('click', front);
       b.addEventListener('pointerdown', (e) => { if (e.button || e.pointerType === 'touch') return; front(); dragging = { id: t.id, x: e.clientX, el, moved: false }; b.setPointerCapture(e.pointerId); });
@@ -246,12 +250,15 @@ export const openBrowser = appWindow('browser', ({ id = crypto.randomUUID() } = 
         if ((before ?? null) !== el.nextElementSibling) { if (before) before.before(el); else strip.append(el); }
       });
       for (const k of ['pointerup', 'pointercancel']) b.addEventListener(k, () => { if (dragging?.el !== el) return; el.classList.remove('moving'); if (dragging.moved) send({ t: 'move', tab: t.id, to: [...strip.children].indexOf(el) }); dragging = null; keys.focus(); });
-      s = { el, b, pic, label, shut, at: '' };
+      s = { el, b, pic, label, loud, shut, at: '' };
       shapes.set(t.id, s);
     }
     const n = name(t), at = t.loading ? 'loading' : `${t.url && t.url !== 'about:blank' ? new URL(t.url).host : ''} ${iconsAt}`;
     if (s.at !== at) { s.at = at; s.pic.replaceChildren(t.loading ? h('i.web-busy', {}) : siteIcon(t.url)); }
     s.label.textContent = n;
+    s.loud.hidden = !t.audible && !t.muted;
+    s.loud.classList.toggle('off', !!t.muted);
+    s.loud.title = s.loud.ariaLabel = t.muted ? 'Unmute tab' : 'Mute tab';
     s.b.title = n;
     s.shut.title = s.shut.ariaLabel = `Close ${n}`;
     s.b.ariaSelected = String(t.id === shown);
@@ -259,7 +266,7 @@ export const openBrowser = appWindow('browser', ({ id = crypto.randomUUID() } = 
     return s.el;
   }
   const tabMenu = (id, e) => menu(e.clientX, e.clientY, [
-    { label: 'New tab', run: fresh }, { label: 'Duplicate', run: () => { const t = tabs.find((x) => x.id === id); send({ t: 'new', url: t?.url }); } }, { label: 'Reopen closed tab', run: () => send({ t: 'reopen' }) }, null,
+    { label: 'New tab', run: fresh }, { label: 'Duplicate', run: () => { const t = tabs.find((x) => x.id === id); send({ t: 'new', url: t?.url }); } }, { label: tabs.find((x) => x.id === id)?.muted ? 'Unmute tab' : 'Mute tab', run: () => send({ t: 'mute', tab: id }) }, { label: 'Reopen closed tab', run: () => send({ t: 'reopen' }) }, null,
     { label: 'Close', run: () => send({ t: 'close', tab: id }) }, { label: 'Close other tabs', disabled: tabs.length < 2, run: () => { send({ t: 'show', tab: id }); for (const t of tabs) if (t.id !== id) send({ t: 'close', tab: t.id }); } },
     { label: 'Close tabs to the right', disabled: tabs.at(-1)?.id === id, run: () => { for (const t of tabs.slice(tabs.findIndex((x) => x.id === id) + 1)) send({ t: 'close', tab: t.id }); } },
   ], strip);
@@ -294,16 +301,21 @@ export const openBrowser = appWindow('browser', ({ id = crypto.randomUUID() } = 
   const plain = (u) => u.replace(/^https?:\/\/(www\.)?/, '').replace(/^([^/?#]+)\/$/, '$1');
   const name = (t) => t.title || (t.url && t.url !== 'about:blank' ? plain(t.url) : 'New tab');
   const tell = (text, label, run) => { cover.replaceChildren(h('p', {}, text), label ? h('button', { type: 'button', onclick: run }, label) : ''); cover.hidden = false; };
+  const put = (img, w = img.width, height = img.height) => {
+    if (canvas.width !== w || canvas.height !== height) { canvas.width = w; canvas.height = height; }
+    canvas.getContext('2d').drawImage(img, 0, 0, w, height);
+  };
+  const player = webPlayer({ send, draw: (f) => put(f, f.displayWidth, f.displayHeight) });
   async function paint(blob) {
     try {
       const img = await createImageBitmap(blob);
-      if (canvas.width !== img.width || canvas.height !== img.height) { canvas.width = img.width; canvas.height = img.height; }
-      canvas.getContext('2d').drawImage(img, 0, 0);
+      if (!player.filming) put(img); // a late one, from before the video
       img.close();
     } catch { /* one lost picture doesn't matter */ }
     send({ t: 'ack' });
   }
 
+  let choosing = null;
   // ---- the connection
   const size = () => ({ w: view.clientWidth, h: view.clientHeight, dpr: devicePixelRatio, touch, dark: getComputedStyle(document.documentElement).colorScheme === 'dark' || (getComputedStyle(document.documentElement).colorScheme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches) });
   async function connect() {
@@ -321,12 +333,19 @@ export const openBrowser = appWindow('browser', ({ id = crypto.randomUUID() } = 
     } catch { return wait(); }
     if (closed) return;
     const mine = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/browser/live?ticket=${ticket}`);
-    mine.binaryType = 'blob';
+    mine.binaryType = 'arraybuffer';
+    const can = await abilities();
     let why = null, was = false;
-    mine.onopen = () => send({ t: 'hello', win: id, ...size(), lang: navigator.languages.map((l, i) => (i ? `${l};q=${Math.max(0.1, 1 - i / 10).toFixed(1)}` : l)).slice(0, 9).join(','), zone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    const greet = () => send({ t: 'hello', win: id, ...can, ...size(), lang: navigator.languages.map((l, i) => (i ? `${l};q=${Math.max(0.1, 1 - i / 10).toFixed(1)}` : l)).slice(0, 9).join(','), zone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    if (mine.readyState === 1) greet(); else mine.onopen = greet;
     mine.onmessage = ({ data }) => {
       if (mine !== ws) return;
-      if (typeof data !== 'string') { if (!tab()?.crashed) cover.hidden = true; busy = busy.then(() => paint(data)); return; }
+      if (typeof data !== 'string') {
+        if (new Uint8Array(data, 0, 1)[0] < 5) return player.take(data);
+        if (!tab()?.crashed) cover.hidden = true;
+        busy = busy.then(() => paint(new Blob([data], { type: 'image/jpeg' })));
+        return;
+      }
       const m = JSON.parse(data);
       if (m.t === 'gone') { why = m.why; tell(m.why, 'Start again', () => { tries = 0; connect(); }); mine.close(); }
       if (m.t === 'tabs' && !was) { was = true; tries = 0; paused = false; watch(); if (first) { send(tabs.length || m.list.some((t) => t.url !== 'about:blank') ? { t: 'new', url: first } : { t: 'go', url: first }); first = null; } }
@@ -349,8 +368,24 @@ export const openBrowser = appWindow('browser', ({ id = crypto.randomUUID() } = 
     cover.replaceChildren(h('h2', {}, why === 'off' ? 'Browser is turned off' : 'Browser needs Chrome on the server'),
       h('p', {}, why === 'off' ? 'The server was started with BROWSER=0.' : 'Install Google Chrome or Chromium on the computer the server runs on, then try again. With Docker, see “Browser” in the README.'), h('button', { type: 'button', onclick: () => connect() }, 'Try again'));
   }
+  let screen = false;
   const from = {
-    tabs(m) { tabs = m.list; if (shown !== m.shown) { asking?.(); findBar.hidden = true; } const sw = shown !== m.shown; if (sw) busy = busy.then(() => { canvas.width = canvas.width; }); if (sw) { over.hidden = true; if (inside) inside = null; } shown = m.shown; iconsAt = m.icons; draw(); },
+    film(m) { player.start(m); },
+    photo() { player.stop(); },
+    can(m) { screen = m.screen; },
+    onscreen() { cover.replaceChildren(h('h2', {}, 'Open on the server’s own screen'), h('p', {}, 'Sign in there, in the normal Chrome window that just opened. When you’re done, click below. You stay signed in here.'), h('button.primary', { type: 'button', onclick: () => { tell('Getting your tabs back…'); send({ t: 'offscreen' }); } }, 'I’m done')); cover.hidden = false; },
+    back() { tries = 0; connect(); },
+    accounts(m) {
+      choosing?.();
+      if (!m.id) return;
+      const pick = (i) => { choosing = null; box?.(); send({ t: 'account', id: m.id, i }); keys.focus(); };
+      let box;
+      dialog((done) => { box = choosing = done; return h('div.web-accounts', {}, h('h2', {}, m.title || 'Sign in'), m.about && h('p', {}, m.about),
+        ...m.list.map((a, i) => h('button', { type: 'button', onclick: () => pick(i) }, h('strong', {}, a.name || a.email), h('small', {}, a.email))),
+        h('div.actions', {}, h('button', { type: 'button', onclick: () => pick(-1) }, m.kind === 'Error' ? 'Close' : 'Cancel'), m.kind === 'ConfirmIdpLogin' && h('button.primary', { type: 'button', onclick: () => pick(0) }, 'Continue'))); })
+        .then(() => { if (choosing === box) { choosing = null; send({ t: 'account', id: m.id, i: -1 }); } });
+    },
+    tabs(m) { tabs = m.list; if (shown !== m.shown) { asking?.(); findBar.hidden = true; } const sw = shown !== m.shown; if (sw) busy = busy.then(() => { canvas.width = canvas.width; }); if (sw) { over.hidden = true; player.stop(); choosing?.(); if (inside) inside = null; } shown = m.shown; iconsAt = m.icons; draw(); },
     // Phones show their keyboard only for a field. iPhones want a tap on the button for it as well.
     field(m) { if (touch) { if (m.on) keys.focus(); else keys.blur(); } typing && (typing.ariaPressed = m.on); },
     empty() { win.close(); },
@@ -511,6 +546,7 @@ export const openBrowser = appWindow('browser', ({ id = crypto.randomUUID() } = 
       hideLoads();
       clearTimeout(retry);
       send({ t: 'end' });
+      player.close();
       ws?.close();
       wins.splice(wins.indexOf(me), 1);
       eye.disconnect();

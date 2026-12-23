@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "myserver sound and video",
+  "version": "1",
+  "description": "Passes a tab’s sound and picture on to the server. Loaded by server/chrome.js.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1XV/ochuXW6W0YBNrIZBxkTGrmbW0bjaimG2pO3AgQcJ3T2ntmNbB7x3gsvEF7bA23a7tBUcg6RlMS9QBcOwP1Ch6QW5G5ok60DTUWQHgKTpqFmSYmA18as5WjxGbt8VhCHtGPwQYkqtgJtvWJrvzm5Cn7F2Gbmoi4cHKZth4e+ntLjtrVAW/Xjo7hpnWFcBO4KA7yPijL91qe+FZ91ltATL348KS7EXMBm1b3Tx2lIBs3+MRqJ9dEmuP2KxgkFVQlHc6Ish4O6kVefFNw7E4Hz/QFj7qFnLypIPXFQg4n2kMvGCuUQAjWdDP4XfWjgBXlU0Jd+NQk4O+za7DcfF2wIDAQAB",
+  "permissions": [
+    "tabCapture",
+    "tabs",
+    "debugger"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  }
+}

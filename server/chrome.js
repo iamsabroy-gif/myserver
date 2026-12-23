@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const MAC = ['Google Chrome', 'Chromium', 'Microsoft Edge', 'Brave Browser'];
 const LINUX = ['google-chrome-stable', 'google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge', 'brave-browser'];
@@ -16,6 +17,20 @@ export function findChrome() {
   return all.find((p) => { try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; } }) ?? null;
 }
 
+export const CAPTURE = { id: 'elmbeldhckpihgdgjlcclkmnkoaddbdn', path: fileURLToPath(new URL('./capture', import.meta.url)) };
+const always = () => [
+  // Its own store for saved sign-ins, so that nothing asks for the keychain where nobody can answer.
+  '--password-store=basic', '--use-mock-keychain',
+  // Web pages can take over the whole account without the sandbox, so it's only off when someone says so.
+  ...(process.env.BROWSER_SANDBOX === 'off' ? ['--no-sandbox'] : []),
+];
+/** Whether this computer has a screen to show a normal window on. */
+export const hasScreen = () => process.platform === 'darwin' || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+/** A normal Chrome window on the server's own screen, with the same sign-ins and nothing steering it. */
+export function showChrome(exe, dir, url) {
+  return spawn(exe, [`--user-data-dir=${path.join(dir, 'profile')}`, '--no-first-run', '--no-default-browser-check', ...always(), url], { stdio: 'ignore' });
+}
+
 /** Runs Chrome with its profile in dir. Returns the process, with its two pipes as .toChrome and .fromChrome. */
 export function runChrome(exe, dir) {
   const profile = path.join(dir, 'profile');
@@ -24,11 +39,10 @@ export function runChrome(exe, dir) {
   for (const f of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) fs.rmSync(path.join(profile, f), { force: true });
   const proc = spawn(exe, [
     '--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
-    '--force-device-scale-factor=2', '--window-size=1280,800', '--mute-audio', '--deny-permission-prompts',
-    // Its own store for saved sign-ins, so that nothing asks for the keychain where nobody can answer.
-    '--password-store=basic', '--use-mock-keychain',
-    // Web pages can take over the whole account without the sandbox, so it's only off when someone says so.
-    ...(process.env.BROWSER_SANDBOX === 'off' ? ['--no-sandbox'] : []), 'about:blank',
+    '--force-device-scale-factor=2', '--window-size=1280,800', '--deny-permission-prompts',
+    // Lets our own extension in server/capture take a tab's sound and picture.
+    '--enable-unsafe-extension-debugging', `--allowlisted-extension-id=${CAPTURE.id}`,
+    ...always(), 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
   let said = '';
   proc.stderr.on('data', (d) => { said = (said + d).slice(-4000); });
@@ -39,7 +53,7 @@ export function runChrome(exe, dir) {
 
 /** Connects to Chrome, here or in a container of its own. Returns {send(method, params, session), on(event), closed} */
 export async function openChrome({ dir, socket, onEvent, onEnd }) {
-  let out, into, stop, why = () => 'Chrome stopped.';
+  let out, into, stop, exited, why = () => 'Chrome stopped.';
   if (socket) {
     const s = net.connect(socket);
     await new Promise((r, j) => { s.once('connect', r); s.once('error', () => j(new Error('The browser container isn’t running. See “Browser” in the README.'))); });
@@ -51,6 +65,7 @@ export async function openChrome({ dir, socket, onEvent, onEnd }) {
     const p = runChrome(exe, dir);
     [out, into, why] = [p.toChrome, p.fromChrome, p.why];
     stop = () => p.kill('SIGKILL');
+    exited = new Promise((r) => { p.once('exit', r); p.once('error', r); }); // only then is the profile free
     p.on('error', () => end());
     p.on('exit', () => setTimeout(end, 50));
   }
@@ -91,7 +106,7 @@ export async function openChrome({ dir, socket, onEvent, onEnd }) {
     get over() { return over; },
     async close() {
       if (over) return;
-      const done = new Promise((r) => { into.once('close', r); });
+      const done = exited ?? new Promise((r) => { into.once('close', r); });
       send('Browser.close').catch(() => {}); // it saves cookies first
       await Promise.race([done, new Promise((r) => { setTimeout(r, 3000); })]);
       if (!over) stop();

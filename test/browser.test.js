@@ -30,7 +30,7 @@ async function live(ticket, headers = {}) {
       if (buf.length < i + n) return;
       const op = buf[0] & 15, data = buf.subarray(i, i + n);
       buf = buf.subarray(i + n);
-      if (op === 1) tell(JSON.parse(data)); else if (op === 2) { tell({ t: 'picture', jpeg: Buffer.from(data) }); send({ t: 'ack' }); } else if (op === 8) { closed = true; tell({ t: 'closed', code: data.readUInt16BE(0) }); }
+      if (op === 1) tell(JSON.parse(data)); else if (op === 2 && data[0] < 5) tell({ t: ['', 'video', 'video', 'opus', 'pcm'][data[0]], key: data[0] === 1, data: Buffer.from(data.subarray(15)) }); else if (op === 2) { tell({ t: 'picture', jpeg: Buffer.from(data) }); send({ t: 'ack' }); } else if (op === 8) { closed = true; tell({ t: 'closed', code: data.readUInt16BE(0) }); }
     }
   });
   socket.on('error', () => {});
@@ -55,6 +55,9 @@ before(async () => {
   site = http.createServer((q, s) => {
     if (q.url === '/file') { s.setHeader('content-disposition', 'attachment; filename=".hidden.txt"'); s.setHeader('content-type', 'application/octet-stream'); return s.end('from the web'); }
     s.setHeader('content-type', 'text/html');
+    if (q.url === '/loud') return s.end(`<title>Loud</title><canvas id="c" width="600" height="400"></canvas><script>
+      let n = 0; (function f() { const x = c.getContext('2d'); x.fillStyle = 'hsl(' + n++ * 7 + ' 90% 50%)'; x.fillRect(0, 0, 600, 400); requestAnimationFrame(f); })();
+      onmousedown = () => { const a = new AudioContext(), o = a.createOscillator(), g = a.createGain(); g.gain.value = 0.5; o.connect(g).connect(a.destination); o.start(); };</script>`);
     s.end(`<title>Page ${q.url}</title><body style="background:#0a0">hello`);
   });
   await new Promise((r2) => site.listen(0, '127.0.0.1', r2));
@@ -103,6 +106,27 @@ test('visited pages can be found, ranked and removed', async () => {
   assert.equal((await openHistory(file).list()).length, 1);
   assert.equal(pictureType(Buffer.from('<html><script>')), null);
   assert.equal(pictureType(Buffer.from('<?xml version="1.0"?><svg xmlns="x">')), 'image/svg+xml');
+});
+
+test('a tab’s sound and moving picture come through', { skip: !findChrome() && 'Chrome isn’t installed' }, async () => {
+  const w = await live(await ticket());
+  const filming = w.next((m) => m.t === 'film');
+  w.send({ t: 'hello', win: 'window-loud', w: 900, h: 600, dpr: 1, fresh: true, url: `${at}/loud`, codecs: ['vp8'], opus: false });
+  assert.equal((await filming).codec, 'vp8');
+  assert.ok((await w.next((m) => m.t === 'video')).data.length);
+  const sound = w.next((m) => m.t === 'pcm' && m.data.some((b, i) => i % 2 && Math.abs(m.data.readInt16LE(i - 1)) > 8000));
+  const speaker = w.next((m) => m.t === 'tabs' && m.list.some((t) => t.audible));
+  for (const k of ['move', 'down', 'up']) w.send({ t: 'm', k, x: 100, y: 100, b: 0, bs: k === 'down' ? 1 : 0, n: 1, mod: 0 });
+  await sound;
+  const tab = (await speaker).list.find((t) => t.audible);
+  const muted = w.next((m) => m.t === 'tabs' && m.list.some((t) => t.muted));
+  w.send({ t: 'mute', tab: tab.id });
+  await muted;
+  const from = w.got.length;
+  await new Promise((r) => { setTimeout(r, 400); });
+  assert.equal(w.got.slice(from).filter((m) => m.t === 'pcm').length, 0);
+  w.send({ t: 'end' });
+  w.end();
 });
 
 test('pages are shown, tabs come back, downloads are saved and signing out ends it', { skip: !findChrome() && 'Chrome isn’t installed' }, async () => {

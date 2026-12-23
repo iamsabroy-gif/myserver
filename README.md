@@ -118,8 +118,15 @@ docker compose --profile browser up -d --build
 - There are tabs, history, bookmarks, downloads (in Files → Downloads), uploads from Files, zoom and private data to clear.
 - ⌘T, ⌘W and ⌘N belong to the browser your desktop is in. Use ⌃T, ⌃W and ⌃N on a Mac, or Alt+T, Alt+W and Alt+N elsewhere.
   ⌘L, ⌘R, ⌘F, ⌘D and ⌘1–9 mostly work as usual.
-- There's no sound, video isn't smooth, and Netflix and the like don't play. Some sites ask more often whether you're a
-  robot, and Google may refuse to let you sign in.
+- Sound and video play as they do in a normal browser. Video is smoothest when you open your desktop as
+  `http://localhost:8080` or over https. Over plain http from another device you still get the sound, with fewer pictures
+  a second. Click the speaker on a tab to mute it.
+- Netflix and other services with copy protection don't play. Choose ⋮ → "Open on this device" for those.
+- **Signing in**: most sites work as usual, also "Continue with…" windows, codes and QR codes. Passkeys and security keys
+  don't, so choose a password or a code instead. If a site refuses (Google often does), choose ⋮ → "Sign in on the
+  server's screen…". The page opens in a normal Chrome window on the computer the server runs on. Sign in there, click
+  "I'm done", and you're signed in here too. That needs a server with a screen, such as a Mac. It isn't there with Docker.
+- Some sites ask more often whether you're a robot, mostly when the server is at a hosting company.
 - **Anyone who can sign in to your server can use the sites you're signed in to here.** Better not use it for your bank.
 - Chrome closes 10 minutes after the last window is gone, and your tabs come back when you open it again. It needs
   about 1 GB of memory, so a VPS should have 4 GB.

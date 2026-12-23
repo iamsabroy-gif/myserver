@@ -13,7 +13,7 @@ export function acceptSocket(req, socket, head) {
   socket.setTimeout(0);
 
   let buf = head?.length ? head : Buffer.alloc(0), parts = [], size = 0, alive = true, open = true;
-  const ws = { onmessage() {}, onclose() {}, send, close, get open() { return open; } };
+  const ws = { onmessage() {}, onclose() {}, send, close, get open() { return open; }, get waiting() { return socket.writableLength; } };
   function frame(op, data) {
     if (!open) return;
     const n = data.length, h = Buffer.alloc(n < 126 ? 2 : n < 65536 ? 4 : 10);

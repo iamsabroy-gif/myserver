@@ -3,6 +3,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-
 WORKDIR /app
 COPY package.json ./
 COPY server/chrome.js server/browser-agent.js ./server/
+COPY server/capture ./server/capture
 RUN mkdir /browser && chown node:node /browser
 ENV BROWSER_DIR=/browser HOME=/tmp
 USER node
