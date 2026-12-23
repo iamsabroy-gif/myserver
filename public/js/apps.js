@@ -3,6 +3,7 @@ import { h, iconButton, confirmBox, promptBox, attempt, toast } from './ui.js';
 import { openWindow } from './wm.js';
 import { followVolume } from './prefs.js';
 import { currentLook } from './wallpaper.js';
+import { openHistory } from './history.js';
 
 const MAX_TEXT = 5e6;
 /** Anything in here makes the browser ask before the page is closed. */
@@ -118,6 +119,7 @@ export async function openEditor(item) {
     dirty ? unsaved.add(key) : unsaved.delete(key);
     win.setTitle(`${dirty ? '• ' : ''}${name()}`);
     saveBtn.disabled = !dirty && !!path;
+    past.hidden = !path;
     status.textContent = saving ? 'Saving…' : dirty ? 'Not saved' : path ? `Saved in ${path.split('/').slice(0, -1).join('/') || 'Home'}` : 'New file';
   };
 
@@ -163,9 +165,22 @@ export async function openEditor(item) {
   }
 
   const saveBtn = h('button.primary', { type: 'button', onclick: save }, 'Save');
+  const past = iconButton('backup', 'Earlier versions', async () => {
+    if (box.value !== saved && !(await save())) return;
+    if (!(await openHistory({ path, name: name() }))) return;
+    await attempt(async () => {
+      const r = await api.raw(path);
+      mtime = r.headers.get('x-mtime');
+      const now = new TextDecoder('utf-8', { ignoreBOM: true }).decode(await r.arrayBuffer());
+      crlf = now.includes('\r\n');
+      box.value = now;
+      saved = box.value;
+      refresh();
+    });
+  });
   const wrap = h('input', { type: 'checkbox', checked: true, onchange: () => box.classList.toggle('nowrap', !wrap.checked) });
   box.addEventListener('input', () => refresh());
-  const content = h('div.editor', {}, h('div.toolbar', {}, status, h('label', {}, wrap, 'Wrap lines'), saveBtn), box);
+  const content = h('div.editor', {}, h('div.toolbar', {}, status, h('label', {}, wrap, 'Wrap lines'), past, saveBtn), box);
   content.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
   });

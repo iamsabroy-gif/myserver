@@ -42,7 +42,11 @@ field, or press ⌘K / Ctrl+K anywhere.
 
 - **What it can't do:** it's a web page, so Wi-Fi, Bluetooth, printers, screen resolution and the like stay in
   the settings of the computer you're sitting at.
-- **Reminders** for calendar events and tasks arrive only while the desktop is open in a browser tab.
+- **Notifications while the desktop is closed:** turn them on for each device in Settings → Notifications. They
+  cover calendar and task reminders, alarms and timers. This needs HTTPS (or the server's own browser), and on
+  iPhone and iPad the desktop has to be on the Home Screen. The server must be running and online. Messages go
+  through your browser maker's service, encrypted so that it can't read them.
+- **Widgets** for the calendar, tasks and server status sit on the desktop. Choose them in Desktop & Dock.
 - **Locking** (Control + Alt/Option + L, or after a time you choose) ends the session on the server but leaves
   your windows and terminals open. You need your password to continue.
 - **Two-factor sign-in** (Account) also asks for a code from an authenticator app. Unlocking a device you're
@@ -50,6 +54,18 @@ field, or press ⌘K / Ctrl+K anywhere.
 - **Reopening windows:** each device remembers its open windows. Text you haven't saved isn't kept.
 - **Software Update** fetches new versions with git and restarts the server. With Docker, run `git pull` and
   `docker compose up -d --build` yourself.
+
+## Finding, sharing and undoing
+
+- **Search** (⌘K or Ctrl+K) also finds words inside notes, text files and PDFs, and does sums. Scanned and
+  password-protected PDFs have no text to find. Hidden files, text files over 5 MB and PDFs over 60 MB are skipped.
+- **Shared links:** right-click a file or folder in Files and choose Share. Anyone with the link can look and
+  download, nothing more. You can add a password and an end date. The link follows the file if you move it, and
+  stops when you put it in the Trash. See and stop all links in Settings → Privacy & Security. The other person has
+  to be able to reach your server: see [Reaching it from other devices](#reaching-it-from-other-devices).
+- **Earlier versions:** each time a file is replaced, the old one is kept: up to 50 per file, for 90 days, for files
+  up to 100 MB. While you type in Notes, one is kept every ten minutes. Right-click a file and choose Earlier
+  versions, or use the clock button in Notes and Text Editor. Changes made outside the desktop aren't recorded.
 
 ## Assistant
 
@@ -94,6 +110,9 @@ Plain HTTP sends your password and files unencrypted, so don't open the port to 
   }
   ```
 
+- **Shared links for people outside your network** need an address anyone can open, such as your own domain, or
+  `tailscale funnel --bg 8080`. Your sign-in page is then public too, so use a strong password and turn on
+  two-factor sign-in first.
 - **As an app:** open Settings → Use as an App to give the server its own icon and window. Chrome and Edge
   offer this only over HTTPS or on the server itself.
 - **Home network only:** set `BIND=0.0.0.0`, if you trust everyone on that network.
@@ -104,11 +123,13 @@ Everything is in `./data`:
 
 - `data/files`: your files, as ordinary files and folders
 - `data/trash`: deleted items, until you empty the Trash
+- `data/versions`: earlier versions of files
 - `data/apps`: installed apps
 - `data/backups`: automatic backups, unless you choose another folder
 - `data/thumbs`: photo previews, safe to delete
-- `data/myserver.db`: password hash, two-factor secret, sessions, settings, the Trash index, your calendar, tasks and
-  bookmarks, app data and your AI key. Keep copies of it private.
+- `data/index.db`: the words in your files, for search. Safe to delete while the server is off
+- `data/myserver.db`: password hash, two-factor secret, sessions, settings, the Trash index, your calendar, tasks,
+  contacts, alarms and bookmarks, shared links, app data and your AI key. Keep copies of it private.
 
 Notes are ordinary Markdown files in `data/files/Notes`.
 
@@ -117,8 +138,8 @@ server is on, and keep the last few. Choose a folder on another drive, since a c
 it. If the drive is missing, the backup is skipped and you get a notification. With Docker, set `BACKUPS` in `.env`
 and enter `/backups` as the folder. Only files named `myserver-auto-….tar` are ever deleted.
 
-You can also download a backup there. Each is one `.tar` file with everything except your AI key and signed-in
-devices. Two-factor sign-in stays on after restoring. To restore one, stop the server, rename `data` to `data-old`, unpack the file in this
+You can also download a backup there. Each is one `.tar` file with everything except your AI key, shared links,
+signed-in devices and their notifications. Two-factor sign-in stays on after restoring. To restore one, stop the server, rename `data` to `data-old`, unpack the file in this
 folder with `tar -xf`, and start the server again.
 
 ## Forgot your password?
@@ -138,6 +159,10 @@ There are no npm packages to install and no build step. The terminal display is 
 - `server/store.js`: SQLite storage
 - `server/app.js`: HTTP routes, sign-in and security headers
 - `server/twofactor.js`, `server/backup.js`, `server/archive.js`: sign-in codes, backups, zipping and unzipping
+- `server/shares.js`, `public/js/share-page.js`: shared links and the page visitors see
+- `server/search.js`, `server/pdftext.js`: searching inside files
+- `server/push.js`, `public/sw.js`: notifications while the desktop is closed
+- `public/js/when.js`: when reminders and alarms are due, used by the browser and the server
 - `server/apps.js`, `server/zip.js`: installing and serving third-party apps
 - `server/media.js`, `server/ai.js`, `server/terminal.js`: what Photos, Music, Assistant and Terminal need
 - `public/js/thirdparty.js`: runs third-party apps and enforces their permissions

@@ -3,7 +3,7 @@
 // Settings kept on the server (currentLook/saveLook), by pane:
 //   account     name, avatar, serverName
 //   appearance  theme, accent, wallpaper, image, imageFit
-//   dock        dock, dockSize, dockGrow, dockHide, dockNoDots, emptyDesktop, hideDots
+//   dock        widgets, dock, dockSize, dockGrow, dockHide, dockNoDots, emptyDesktop, hideDots
 //   display     night, nightFrom, nightTo, warmth      access  calm, opaque, contrast
 //   notices     quiet, quietAuto, quietFrom, quietTo, muted, remindEvents, remindTasks, remindBefore, remindAt
 //   sound       sound, alertVolume                     lock    lockAfter, lockMessage, saver, saverAfter
@@ -25,6 +25,9 @@ import { openFiles, openTrash } from './files.js';
 import { unsaved } from './apps.js';
 import { REMINDERS } from './calendar.js';
 import { drawQr } from './qr.js';
+import { pushing, pushProblem, turnOnPush, turnOffPush, testPush, deviceName } from './push.js';
+import { WIDGETS, widgetsOn, toggleWidget } from './widgets.js';
+import { describe } from './share.js';
 
 // ---- building blocks. Controls register here to be repainted when anything changes.
 let live = [];
@@ -70,11 +73,6 @@ function later(load, build) {
 }
 
 const span = (s) => (s < 3600 ? `${Math.floor(s / 60)} min` : s < 86400 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min` : `${Math.floor(s / 86400)} days ${Math.floor((s % 86400) / 3600)} h`);
-const deviceName = (ua) => {
-  const os = /iPhone|iPad|Android|CrOS/.exec(ua)?.[0] ?? (/Mac OS X/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '');
-  const app = /Edg\//.test(ua) ? 'Edge' : /Firefox\/|FxiOS/.test(ua) ? 'Firefox' : /Chrome\/|CriOS/.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : '';
-  return app && os ? `${app} on ${os}` : app || os || 'Unknown device';
-};
 
 // ---- panes
 function account() {
@@ -150,9 +148,19 @@ function notices() {
     saveDevice({ desktopAlerts: !!ok });
     if (!ok) toast(window.Notification ? 'Your browser is blocking notifications from this page. Allow them in its settings.' : 'This browser only allows this over HTTPS or on the server itself', { error: true });
   };
-  const sources = () => [['calendar', 'Calendar'], ['tasks', 'Tasks'], ...installedApps().filter((a) => a.id.startsWith('app:') && !a.id.startsWith('app:link-')).map((a) => [a.id, a.name])];
+  const sources = () => [['calendar', 'Calendar'], ['tasks', 'Tasks'], ['clock', 'Clock'], ...installedApps().filter((a) => a.id.startsWith('app:') && !a.id.startsWith('app:link-')).map((a) => [a.id, a.name])];
   const muted = () => currentLook().muted ?? [];
   const before = ['0', '5', '10', '30', '60', '1440'].map((v) => [Number(v), REMINDERS[v]]);
+  const problem = pushProblem();
+  const devices = h('div', {});
+  const drawDevices = () => attempt(() => api.get('/api/push')).then((r) => r && devices.replaceChildren(...(r.devices.length ? [group('Devices that get them while closed', ...r.devices.map((d) => row(d.name, `Since ${formatDate(d.created)}`)))] : [])));
+  drawDevices();
+  const closed = async () => {
+    const was = pushing();
+    if (await attempt(async () => { await (was ? turnOffPush() : turnOnPush()); return true; })) toast(was ? 'Turned off on this device' : 'Turned on for this device');
+    refresh();
+    drawDevices();
+  };
   return [
     group(null, toggle('Do Not Disturb', 'Notifications are kept behind the clock without a message or sound', look('quiet'), set('quiet')),
       toggle('Turn on every day at set times', null, look('quietAuto'), set('quietAuto')),
@@ -161,10 +169,12 @@ function notices() {
       choose('Remind me', 'Each event can also have its own reminder', before, look('remindBefore', 10), set('remindBefore')),
       toggle('Tasks on the day they’re due', null, look('remindTasks', true), set('remindTasks')),
       time('Tasks and all-day events at', look('remindAt', '09:00'), set('remindAt'))),
-    group('On this device', toggle('Show when I’m in another tab or app', 'Uses your browser’s notifications', mine('desktopAlerts'), allow)),
+    group('On this device', problem && !pushing() ? row('Show when the desktop is closed', problem) : toggle('Show when the desktop is closed', 'Reminders, alarms and timers, sent by your server', pushing, closed),
+      only(row('Try it', 'It should appear within a few seconds', button('Send a test', () => attempt(testPush))), pushing), toggle('Show when I’m in another tab or app', 'Uses your browser’s notifications', mine('desktopAlerts'), allow)),
     group('Allow notifications from', ...sources().map(([id, name]) => toggle(name, null, () => !muted().includes(id), (on) => saveLook({ muted: on ? muted().filter((m) => m !== id) : [...muted(), id] })))),
     button('Send a test notification', () => notify({ app: 'settings', title: 'Test', body: 'This is what notifications look like' })),
-    note('Reminders only arrive while this desktop is open in a browser tab. Anything missed in the last 12 hours is shown when you come back.'),
+    devices,
+    note('Anything missed in the last 12 hours is listed behind the clock when you come back. To reach a closed desktop, the server has to be running and online. Messages go through your browser maker’s service (Apple, Google, Microsoft or Mozilla), encrypted so that they can’t read them. Do Not Disturb holds back reminders, but not alarms and timers.'),
   ];
 }
 
@@ -222,6 +232,8 @@ const dock = () => [
     toggle('Hide the Dock until I need it', 'Move the pointer to the bottom edge to bring it back', look('dockHide'), set('dockHide')),
     toggle('Show dots under open apps', null, () => !currentLook().dockNoDots, (on) => saveLook({ dockNoDots: !on })),
     row('Apps in the Dock', 'Right-click any app to add or remove it', button('Restore standard apps', () => saveLook({ dock: undefined })))),
+  group('Widgets', ...Object.entries(WIDGETS).map(([id, name]) => toggle(name, null, () => widgetsOn().includes(id), () => toggleWidget(id)))),
+  note('Widgets sit on the left of the desktop. Phones don’t show them.'),
   group('Desktop and files', toggle('Show files on the desktop', null, () => !currentLook().emptyDesktop, (on) => saveLook({ emptyDesktop: !on })),
     toggle('Show hidden files', 'Those whose names start with a dot', () => !currentLook().hideDots, (on) => { saveLook({ hideDots: !on }); filesChanged(); })),
   note('Drag a window to the left or right edge to fill half the screen, or to the top to fill all of it.'),
@@ -295,7 +307,7 @@ function startup() {
     group('Always open', ...ALL().map((a) => toggle(a.name, null, () => on().includes(a.id), (yes) => saveLook({ startup: yes ? [...on(), a.id] : on().filter((i) => i !== a.id) })))),
   ];
 }
-const ALL = () => [['files', 'Files'], ['notes', 'Notes'], ['photos', 'Photos'], ['music', 'Music'], ['calendar', 'Calendar'], ['tasks', 'Tasks'], ['bookmarks', 'Bookmarks'], ['assistant', 'Assistant']].map(([id, name]) => ({ id, name }))
+const ALL = () => [['files', 'Files'], ['notes', 'Notes'], ['photos', 'Photos'], ['music', 'Music'], ['calendar', 'Calendar'], ['tasks', 'Tasks'], ['bookmarks', 'Bookmarks'], ['contacts', 'Contacts'], ['clock', 'Clock'], ['calculator', 'Calculator'], ['assistant', 'Assistant']].map(([id, name]) => ({ id, name }))
   .concat(installedApps().filter((a) => !a.id.startsWith('app:link-')));
 
 function privacy() {
@@ -316,18 +328,23 @@ function privacy() {
   draw();
   const changed = () => (list.isConnected ? draw() : window.removeEventListener('apps-changed', changed));
   window.addEventListener('apps-changed', changed);
+  const links = h('div', {});
+  const drawLinks = () => attempt(() => api.get('/api/shares')).then((all) => all && links.replaceChildren(group('Shared links',
+    ...all.map((s) => row(s.path, describe(s), button('Stop sharing', async () => { await attempt(() => api.post('/api/shares/remove', { token: s.token })); drawLinks(); }, 'danger'))),
+    ...(all.length ? [] : [row('None', 'To share something, right-click it in Files and choose Share…')]))));
+  drawLinks();
   const key = h('span.fact', {}, '…'), remove = button('Remove', async () => { if (await attempt(() => api.put('/api/ai/key', { key: '' }))) paint(); }, 'danger');
   const paint = () => attempt(() => api.get('/api/ai')).then((s) => { if (s) { key.textContent = s.fromEnv ? 'Set when the server was started' : s.ready ? 'Saved on the server' : 'None'; remove.hidden = !s.ready || s.fromEnv; } });
   paint();
   return [
-    h('h3.over', {}, 'What installed apps may do'), list, button('Open App Store', openStore),
+    links, h('h3.over', {}, 'What installed apps may do'), list, button('Open App Store', openStore),
     group('Assistant', row('Anthropic API key', 'Used only by Assistant', key, remove)),
     later(() => api.get('/api/apps'), (s) => group('Terminal', row(s.terminal ? 'On' : 'Off', s.terminal ? 'Anyone signed in can run commands on the server. Start it without TERMINAL=1 to turn this off' : 'Can only be turned on where the server is started'))),
     group('This browser', row('Notification history', null, button('Clear', () => { localStorage.removeItem('notices'); toast('Cleared. Reload the page to see it.'); }))),
   ];
 }
 
-const PARTS = { photos: 'Photos', videos: 'Videos', music: 'Music', documents: 'Documents', other: 'Other files', trash: 'Trash', apps: 'Installed apps', previews: 'Photo previews' };
+const PARTS = { photos: 'Photos', videos: 'Videos', music: 'Music', documents: 'Documents', other: 'Other files', trash: 'Trash', versions: 'Earlier versions of files', apps: 'Installed apps', previews: 'Photo previews' };
 function storage() {
   const box = h('div', {});
   const draw = () => box.replaceChildren(later(() => api.get('/api/system/usage'), ({ kinds, largest, disk }) => {
@@ -340,7 +357,11 @@ function storage() {
     return [
       group(null, h('div.row.wide', {}, h('strong', {}, `${formatSize(disk.free)} free of ${formatSize(disk.total)}`), h('small', {}, `This server uses ${formatSize(used)}`), used > 0 && bar),
         ...Object.entries(PARTS).map(([k, label]) => h('div.row', {}, h('div.what.key', {}, h('i', { className: `k-${k}` }), label), h('div.ctl', {},
-          k === 'trash' && kinds.trash > 0 && button('Open', openTrash), k === 'previews' && kinds.previews > 0 && button('Clear', async () => { await attempt(() => api.post('/api/system/previews')); draw(); }), h('span.fact', {}, formatSize(kinds[k])))))),
+          k === 'trash' && kinds.trash > 0 && button('Open', openTrash), k === 'versions' && kinds.versions > 0 && button('Clear…', async () => {
+            if (!(await confirmBox({ title: 'Delete all earlier versions?', text: 'Your files stay as they are now, but you can’t go back to how they were before.', buttons: [{ label: 'Delete', value: true, danger: true }] }))) return;
+            await attempt(() => api.post('/api/versions/clear'));
+            draw();
+          }), k === 'previews' && kinds.previews > 0 && button('Clear', async () => { await attempt(() => api.post('/api/system/previews')); draw(); }), h('span.fact', {}, formatSize(kinds[k])))))),
       largest.length > 0 && group('Biggest files', ...largest.map((f) => row(f.path.split('/').at(-1), dirname(f.path) || 'Home', h('span.fact', {}, formatSize(f.size)), button('Show', () => openFiles(dirname(f.path)))))),
     ].filter(Boolean);
   }));

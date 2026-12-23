@@ -78,6 +78,9 @@ const PICTURES = {
   bookmarks: app('bookmarks', '<path d="M16 11h16v27l-8-6-8 6z" fill="#fff"/>'),
   assistant: app('assistant', '<path d="M12 14q0-3 3-3h18q3 0 3 3v14q0 3-3 3H22l-7 6v-6q-3 0-3-3z" fill="#fff"/><path d="M24 14.5l1.700 4.800 4.800 1.700-4.800 1.700L24 27.5l-1.700-4.800-4.800-1.700 4.800-1.700z" fill="#5a55d6"/>'),
   terminal: app('terminal', '<path d="M12 17l7 6-7 6M22 31h12" fill="none" stroke="#6ef08d" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>'),
+  calculator: app('calculator', '<rect x="11" y="10" width="26" height="8" rx="2" fill="#d9f0e2"/>' + [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => `<rect x="${11 + (i % 3) * 9.200}" y="${21.500 + Math.floor(i / 3) * 6.200}" width="7.600" height="4.600" rx="1.400" fill="${i % 3 === 2 ? '#ff9f2e' : '#e9eaee'}"/>`).join('')),
+  clock: app('clock', '<circle cx="24" cy="24" r="16.5" fill="#fff"/><path d="M24 10.500v2.500M24 35v2.500M10.500 24h2.500M35 24h2.500" stroke="#8d919b" stroke-width="2" stroke-linecap="round"/><path d="M24 24V15M24 24l6.500 4" stroke="#1d1d1f" stroke-width="2.600" stroke-linecap="round"/><path d="M24 24l-4 9" stroke="#f04438" stroke-width="1.500" stroke-linecap="round"/><circle cx="24" cy="24" r="1.800" fill="#f04438"/>'),
+  contacts: app('contacts', '<circle cx="24" cy="19" r="6" fill="#fff"/><path d="M12.500 36.500q1-9.500 11.500-9.500t11.500 9.500z" fill="#fff"/>'),
   store: app('store', '<path d="M24 12v16M17 22l7 7 7-7M13 36h22" fill="none" stroke="#fff" stroke-width="3.400" stroke-linecap="round" stroke-linejoin="round"/>'),
   web: app('web', '<g fill="none" stroke="#fff" stroke-width="2.200"><circle cx="24" cy="24" r="12.5"/><ellipse cx="24" cy="24" rx="5.5" ry="12.5"/><path d="M12 20h24M12 28h24"/></g>'),
   trash: '<path d="M10 12h28l-3 30q-.3 2-2 2H15q-1.700 0-2-2z" fill="url(#g-bin)"/><path d="M17 19l1.5 18M24 19v18M31 19l-1.5 18" fill="none" stroke="#7b8493" stroke-width="1.600" stroke-linecap="round"/><rect x="8" y="8" width="32" height="5" rx="2.5" fill="#e9edf2" stroke="#929aa8"/><path d="M19 8q0-3 2.5-3h5q2.5 0 2.5 3" fill="none" stroke="#929aa8" stroke-width="1.600"/>',
@@ -89,6 +92,9 @@ export const picture = (name) => {
   s.classList.add('pic', `pic-${name}`);
   return s;
 };
+
+/** Text from a search, with the words that were found marked. */
+export const snippet = (text) => h('span.snippet', {}, text.split(/(\x01[^\x02]*\x02?)/).map((t) => (t[0] === '\x01' ? h('mark', {}, t.replace(/[\x01\x02]/g, '')) : t)));
 
 export const iconButton = (name, label, onclick, props = {}) =>
   h('button.icon-btn', { type: 'button', title: label, 'aria-label': label, onclick, ...props }, icon(name));

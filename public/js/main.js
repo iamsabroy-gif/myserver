@@ -1,5 +1,5 @@
 import { api, dirname, kindOf } from './api.js';
-import { h, picture, attempt } from './ui.js';
+import { h, picture, attempt, snippet } from './ui.js';
 import { startShell } from './shell.js';
 import { windows } from './wm.js';
 import { applyLook, currentLook } from './wallpaper.js';
@@ -16,6 +16,11 @@ import { openMusic } from './music.js';
 import { openCalendar } from './calendar.js';
 import { openTasks } from './tasks.js';
 import { openBookmarks } from './bookmarks.js';
+import { openCalculator, answer } from './calc.js';
+import { openClock } from './clock.js';
+import { openContacts } from './contacts.js';
+import { startWidgets } from './widgets.js';
+import { copyText } from './share.js';
 import { openAssistant } from './assistant.js';
 import { openTerminal } from './terminal.js';
 import { restoreWindows } from './reopen.js';
@@ -29,6 +34,9 @@ const APPS = [
   { id: 'calendar', name: 'Calendar', run: openCalendar },
   { id: 'tasks', name: 'Tasks', run: openTasks },
   { id: 'bookmarks', name: 'Bookmarks', run: openBookmarks },
+  { id: 'contacts', name: 'Contacts', run: openContacts },
+  { id: 'clock', name: 'Clock', run: openClock },
+  { id: 'calculator', name: 'Calculator', run: openCalculator },
   { id: 'assistant', name: 'Assistant', run: openAssistant },
   { id: 'editor', name: 'Text Editor', run: () => openEditor() },
   { id: 'terminal', name: 'Terminal', run: openTerminal },
@@ -69,7 +77,19 @@ async function start() {
   await restoreWindows(allApps());
   for (const id of currentLook().startup ?? []) if (!windows().some((w) => w.app === id)) allApps().find((a) => a.id === id)?.run?.();
   startReminders();
+  startWidgets();
+  const wanted = new URLSearchParams(location.search).get('open');
+  if (wanted !== null) {
+    history.replaceState(null, '', '/');
+    openNotice(wanted);
+  }
 }
+/** A notification was clicked. */
+function openNotice(id) {
+  if (id === 'settings' || id === 'backup') openSettings(id === 'backup' ? 'backup' : 'notices');
+  else APPS.find((a) => a.id === id)?.run?.();
+}
+navigator.serviceWorker?.addEventListener('message', (e) => started && e.data?.open !== undefined && openNotice(e.data.open));
 
 /** The search panel. Returns a function that opens or closes it. */
 function spotlight() {
@@ -93,6 +113,8 @@ function spotlight() {
     const text = input.value.trim().toLowerCase();
     results.replaceChildren(...allApps().filter((a) => a.run && a.name.toLowerCase().includes(text)).map((a) => row(a.pic ?? a.id, a.name, null, a.run)),
       ...(text ? PANES.filter((p) => `${p.name} ${p.words}`.toLowerCase().includes(text)).map((p) => row('settings', p.name, 'Settings', () => openSettings(p.id))) : []));
+    const sum = /^[\d\s.,+\-*/×÷−^%()√π]*\d[\d\s.,+\-*/×÷−^%()√π]*$/.test(text) && /\d.*[+\-*/×÷−^%]|√/.test(text) ? answer(text) : null;
+    if (sum !== null) results.prepend(row('calculator', `= ${sum}`, 'Copy the result', () => copyText(sum)));
     clearTimeout(timer);
     const mine = (ticket = {});
     if (!text) return;
@@ -100,7 +122,12 @@ function spotlight() {
       const found = (await attempt(() => api.search(text))) ?? [];
       if (mine !== ticket) return;
       results.append(...found.map((f) => row(kindOf(f), f.name, dirname(f.path) || 'Home', () => (f.dir ? openFiles(f.path) : openFile(f)))));
-      if (!results.children.length) results.append(h('p.empty', {}, 'Nothing found.'));
+      const inside = await api.searchText(text).catch(() => ({ found: [] }));
+      if (mine !== ticket) return;
+      const names = new Set(found.map((f) => f.path));
+      results.append(...inside.found.filter((f) => !names.has(f.path)).map((f) => row(kindOf(f), f.name, snippet(f.snippet), () => openFile(f))));
+      if (inside.more) results.append(h('p.empty', {}, 'Still reading your files. There may be more in a moment.'));
+      else if (!results.children.length) results.append(h('p.empty', {}, 'Nothing found.'));
     }, 200);
   };
   input.addEventListener('input', search);

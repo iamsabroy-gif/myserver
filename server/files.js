@@ -1,7 +1,7 @@
 // Everything that touches the user's files. Paths from the browser are always
 // relative to the files folder and use "/"; "" is the top folder.
 import fs from 'node:fs/promises';
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, createReadStream } from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { randomUUID } from 'node:crypto';
@@ -15,6 +15,7 @@ export class HttpError extends Error {
 }
 
 const exists = (p) => fs.lstat(p).then(() => true, () => false);
+const KEEP_VERSIONS = 50, VERSION_DAYS = 90, MAX_VERSION = 100e6;
 const isInside = (parent, child) => child === parent || child.startsWith(parent + path.sep);
 
 export async function openFiles(dataDir, store) {
@@ -25,6 +26,7 @@ export async function openFiles(dataDir, store) {
   };
   const root = await mk('files');
   const trashDir = await mk('trash');
+  const versionDir = await mk('versions');
   const tmpDir = await mk('tmp');
   // Leftovers from uploads that were cut off by a restart.
   for (const f of await fs.readdir(tmpDir)) await fs.rm(path.join(tmpDir, f), { recursive: true, force: true });
@@ -74,6 +76,27 @@ export async function openFiles(dataDir, store) {
     return { name: path.basename(abs), path: relative(abs), dir: s.isDirectory(), size: s.isDirectory() ? 0 : s.size, mtime: s.mtimeMs };
   }
 
+  /** Set a file aside, just before it's replaced. auto: saved by itself while typing. */
+  async function keepVersion(abs, newSize, auto) {
+    const s = await fs.lstat(abs);
+    if (!s.isFile() || !s.size || s.size > MAX_VERSION) return;
+    const rel = relative(abs), all = store.listVersions(rel);
+    // Typing saves every moment: one version per ten minutes is plenty, unless a lot disappears at once.
+    if (auto && all[0] && Date.now() - all[0].saved < 600_000 && newSize > s.size * 0.7) return;
+    const id = randomUUID();
+    // A second name for the same bytes takes no time or space. Not every disk can do that.
+    await fs.link(abs, path.join(versionDir, id)).catch(() => fs.copyFile(abs, path.join(versionDir, id)));
+    store.addVersion({ id, path: rel, size: s.size, mtime: s.mtimeMs, saved: Date.now() });
+    for (const v of all.slice(KEEP_VERSIONS - 1)) await dropVersion(v.id);
+  }
+  async function dropVersion(id) {
+    store.removeVersion(id);
+    await fs.rm(path.join(versionDir, id), { force: true });
+  }
+  async function forget(from) {
+    for (const id of store.dropPaths(from)) await fs.rm(path.join(versionDir, id), { force: true });
+  }
+
   async function sizeOf(abs) {
     const s = await fs.lstat(abs);
     if (!s.isDirectory()) return s.size;
@@ -106,7 +129,7 @@ export async function openFiles(dataDir, store) {
      * dropped connection never leaves a half-written file behind.
      * overwrite=false picks a free name; ifMtime refuses to clobber newer changes.
      */
-    async write(rel, stream, { overwrite = false, ifMtime = null, mtime = null } = {}) {
+    async write(rel, stream, { overwrite = false, ifMtime = null, mtime = null, auto = false } = {}) {
       let abs = await resolve(rel, { followLast: false });
       if (abs === root) throw new HttpError(400, 'Invalid path');
       const tmp = path.join(tmpDir, randomUUID());
@@ -119,7 +142,12 @@ export async function openFiles(dataDir, store) {
           if (ifMtime !== null && old && old.mtimeMs !== ifMtime) {
             throw new HttpError(409, 'This file was changed somewhere else since you opened it');
           }
-          if (old) await fs.chmod(tmp, old.mode);
+          if (old) {
+            await fs.chmod(tmp, old.mode);
+            const { size } = await fs.stat(tmp);
+            // Better to save without a version than not to save.
+            await keepVersion(abs, size, auto).catch((e) => console.error('Keeping an earlier version failed:', e.message));
+          }
         } else {
           // Claim the name before moving into place: two uploads may want the same one.
           const wanted = abs;
@@ -150,6 +178,7 @@ export async function openFiles(dataDir, store) {
       if (isInside(src, dest)) throw new HttpError(400, 'A folder can’t be moved into itself');
       if (await exists(dest)) throw new HttpError(409, `“${path.basename(dest)}” already exists there`);
       await fs.rename(src, dest);
+      store.movePaths(relative(src), relative(dest));
       return entry(dest);
     },
 
@@ -170,6 +199,7 @@ export async function openFiles(dataDir, store) {
       store.addTrash(item);
       try {
         await fs.rename(abs, path.join(trashDir, id));
+        store.movePaths(item.path, `/trash/${id}`);
       } catch (e) {
         store.removeTrash(id);
         throw e;
@@ -183,6 +213,7 @@ export async function openFiles(dataDir, store) {
       await fs.mkdir(path.dirname(wanted), { recursive: true });
       const dest = await freeName(wanted);
       await fs.rename(path.join(trashDir, id), dest);
+      store.movePaths(`/trash/${id}`, relative(dest));
       store.removeTrash(id);
       return entry(dest);
     },
@@ -191,7 +222,34 @@ export async function openFiles(dataDir, store) {
       // Only ids we know about ever reach the filesystem.
       if (!store.getTrash(id)) return;
       await fs.rm(path.join(trashDir, id), { recursive: true, force: true });
+      await forget(`/trash/${id}`);
       store.removeTrash(id);
+    },
+
+    async versions(rel) {
+      return store.listVersions(relative(await resolve(rel, { followLast: false }))).map(({ id, size, mtime, saved }) => ({ id, size, mtime, saved }));
+    },
+    versionFile(id) {
+      const v = store.getVersion(String(id));
+      if (!v || v.path.startsWith('/')) throw new HttpError(404, 'That version is no longer kept');
+      return { path: v.path, file: path.join(versionDir, v.id) };
+    },
+    /** Put a version back. What it replaces becomes a version itself. */
+    async restoreVersion(id) {
+      const v = this.versionFile(id);
+      await fs.access(v.file);
+      return this.write(v.path, createReadStream(v.file), { overwrite: true });
+    },
+    async clearVersions() {
+      for (const v of store.allVersions()) await dropVersion(v.id);
+    },
+    /** Delete versions that are too old, and files nothing refers to. */
+    async tidyVersions() {
+      for (const v of store.allVersions()) if (v.saved < Date.now() - VERSION_DAYS * 864e5) await dropVersion(v.id);
+      for (const f of await fs.readdir(versionDir)) {
+        const s = await fs.stat(path.join(versionDir, f)).catch(() => null);
+        if (s && Date.now() - s.ctimeMs > 3600_000 && !store.getVersion(f)) await fs.rm(path.join(versionDir, f), { force: true });
+      }
     },
 
     async search(query, limit = 50) {

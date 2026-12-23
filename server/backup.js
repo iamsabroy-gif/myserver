@@ -45,6 +45,8 @@ function entry(name, type, info) {
   return Buffer.concat([header(Buffer.from('extended'), 'x', { size: body.length }), body, pad(body.length), own]);
 }
 
+const FOLDERS = ['files', 'trash', 'versions', 'apps'];
+
 /** Everything as a .tar, given to write() piece by piece. */
 async function writeBackup(dataDir, store, write) {
   const copy = path.join(dataDir, 'tmp', `backup-${randomUUID()}.db`);
@@ -78,7 +80,7 @@ async function writeBackup(dataDir, store, write) {
     store.copyTo(copy);
     await write(entry('data/', '5', { mtime: Date.now() }));
     await add(copy, 'data/myserver.db');
-    for (const d of ['files', 'trash', 'apps']) await add(path.join(dataDir, d), `data/${d}`);
+    for (const d of FOLDERS) await add(path.join(dataDir, d), `data/${d}`);
     await write(Buffer.alloc(1024));
   } finally {
     await fs.rm(copy, { force: true });
@@ -143,7 +145,7 @@ export function openBackups(dataDir, store) {
       const dir = await folder();
       for (const f of await fs.readdir(dir)) if (f.endsWith('.part') && OURS.test(f.slice(0, -5))) await fs.rm(path.join(dir, f), { force: true });
       let need = (await fs.stat(path.join(dataDir, 'myserver.db'))).size * 2;
-      for (const d of ['files', 'trash', 'apps']) need += await sizeOf(path.join(dataDir, d));
+      for (const d of FOLDERS) need += await sizeOf(path.join(dataDir, d));
       const disk = await fs.statfs(dir);
       if (disk.bavail * disk.bsize < need + 200e6) throw new HttpError(507, 'There isn’t enough free space for another backup');
       const d = new Date(), two = (n) => String(n).padStart(2, '0');

@@ -10,6 +10,15 @@ export const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
 
 const sha256 = (s) => createHash('sha256').update(s).digest('hex');
 
+export async function hashPassword(password) {
+  const salt = randomBytes(16);
+  return `${salt.toString('hex')}:${(await scrypt(password, salt, 32, SCRYPT)).toString('hex')}`;
+}
+export async function matchesPassword(password, saved) {
+  const [salt, hash] = saved.split(':').map((s) => Buffer.from(s, 'hex'));
+  return timingSafeEqual(hash, await scrypt(password, salt, 32, SCRYPT));
+}
+
 export function openStore(file) {
   const db = new DatabaseSync(file);
   db.exec(`
@@ -23,6 +32,12 @@ export function openStore(file) {
     CREATE TABLE IF NOT EXISTS docs (name TEXT PRIMARY KEY, rev INTEGER NOT NULL, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS apps (id TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS media (path TEXT PRIMARY KEY, sig TEXT NOT NULL, info TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS versions (id TEXT PRIMARY KEY, path TEXT NOT NULL, size INTEGER NOT NULL, mtime REAL NOT NULL, saved INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS versions_path ON versions (path, saved);
+    CREATE TABLE IF NOT EXISTS shares (
+      token TEXT PRIMARY KEY, path TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL,
+      password TEXT NOT NULL, opened INTEGER NOT NULL DEFAULT 0
+    );
   `);
   // Columns added since the first version.
   const has = db.prepare('PRAGMA table_info(sessions)').all().map((c) => c.name);
@@ -56,6 +71,22 @@ export function openStore(file) {
     media: db.prepare('SELECT info FROM media WHERE path = ? AND sig = ?'),
     saveMedia: db.prepare('INSERT INTO media VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET sig = excluded.sig, info = excluded.info'),
   };
+  const BELOW = "(path = :from OR substr(path, 1, length(:from) + 1) = :from || '/')";
+  Object.assign(q, {
+    addVersion: db.prepare('INSERT INTO versions VALUES (?, ?, ?, ?, ?)'),
+    versions: db.prepare('SELECT * FROM versions WHERE path = ? ORDER BY saved DESC, rowid DESC'),
+    allVersions: db.prepare('SELECT id, saved FROM versions'),
+    version: db.prepare('SELECT * FROM versions WHERE id = ?'),
+    delVersion: db.prepare('DELETE FROM versions WHERE id = ?'),
+    versionsBelow: db.prepare(`SELECT id FROM versions WHERE ${BELOW}`),
+    addShare: db.prepare('INSERT INTO shares (token, path, created, expires, password) VALUES (?, ?, ?, ?, ?)'),
+    shares: db.prepare('SELECT * FROM shares ORDER BY created DESC'),
+    share: db.prepare('SELECT * FROM shares WHERE token = ?'),
+    delShare: db.prepare('DELETE FROM shares WHERE token = ?'),
+    countShare: db.prepare('UPDATE shares SET opened = opened + 1 WHERE token = ?'),
+    dropShares: db.prepare(`DELETE FROM shares WHERE ${BELOW}`),
+    moves: ['versions', 'shares'].map((t) => db.prepare(`UPDATE ${t} SET path = :to || substr(path, length(:from) + 1) WHERE ${BELOW}`)),
+  });
   const get = (key) => q.get.get(key)?.value ?? null;
   const set = (key, value) => q.set.run(key, value);
 
@@ -74,20 +105,16 @@ export function openStore(file) {
       timingSafeEqual(Buffer.from(sha256(String(code).trim())), Buffer.from(sha256(store.setupCode()))),
 
     async setPassword(password) {
-      const salt = randomBytes(16);
-      const hash = await scrypt(password, salt, 32, SCRYPT);
-      set('password', `${salt.toString('hex')}:${hash.toString('hex')}`);
+      set('password', await hashPassword(password));
       q.del.run('setup_code');
       q.endAll.run();
     },
     async checkPassword(password) {
       const saved = get('password');
-      if (!saved) return false;
-      const [salt, hash] = saved.split(':').map((s) => Buffer.from(s, 'hex'));
-      return timingSafeEqual(hash, await scrypt(password, salt, 32, SCRYPT));
+      return !!saved && matchesPassword(password, saved);
     },
     resetPassword() {
-      for (const k of ['password', 'twofactor', 'trusted']) q.del.run(k);
+      for (const k of ['password', 'twofactor', 'trusted', 'push']) q.del.run(k);
       q.del.run('setup_code');
       q.endAll.run();
     },
@@ -107,6 +134,7 @@ export function openStore(file) {
       return !!s;
     },
     // Devices are named by the hash of their token, which can't be used to sign in.
+    sessionId: (token) => (token ? sha256(token) : ''),
     listSessions: (token) => q.sessions.all(Date.now()).map((s) => ({ id: s.token_hash, created: s.created, seen: s.seen, agent: s.agent ?? '', current: s.token_hash === sha256(token) })),
     endSessionById: (id) => q.endSession.run(id),
     endOtherSessions: (token) => q.endOthers.run(sha256(token)),
@@ -119,6 +147,27 @@ export function openStore(file) {
     listTrash: () => q.listTrash.all().map((t) => ({ ...t, dir: !!t.dir })),
     getTrash: (id) => q.getTrash.get(id),
     removeTrash: (id) => q.delTrash.run(id),
+
+    // Earlier versions and shared links belong to a path, and move along with it.
+    // What's in the Trash has the path "/trash/<id>", which no real file can have.
+    movePaths: (from, to) => q.moves.forEach((m) => m.run({ from, to })),
+    /** Forget everything at or below a path. Returns the ids of versions to delete. */
+    dropPaths(from) {
+      const ids = q.versionsBelow.all({ from }).map((v) => v.id);
+      ids.forEach((id) => q.delVersion.run(id));
+      q.dropShares.run({ from });
+      return ids;
+    },
+    addVersion: (v) => q.addVersion.run(v.id, v.path, v.size, v.mtime, v.saved),
+    listVersions: (path) => q.versions.all(path),
+    allVersions: () => q.allVersions.all(),
+    getVersion: (id) => q.version.get(id),
+    removeVersion: (id) => q.delVersion.run(id),
+    addShare: (s) => q.addShare.run(s.token, s.path, s.created, s.expires, s.password),
+    listShares: () => q.shares.all(),
+    getShare: (token) => q.share.get(token),
+    removeShare: (token) => q.delShare.run(token),
+    countShare: (token) => q.countShare.run(token),
 
     // App data. Every save names the revision it started from, so two open tabs
     // can't silently undo each other's changes.
@@ -155,7 +204,7 @@ export function openStore(file) {
     copyTo(file) {
       db.prepare('VACUUM INTO ?').run(file);
       const copy = new DatabaseSync(file);
-      copy.exec("DELETE FROM sessions; DELETE FROM kv WHERE key IN ('ai_key', 'trusted'); VACUUM;");
+      copy.exec("DELETE FROM sessions; DELETE FROM shares; DELETE FROM kv WHERE key IN ('ai_key', 'trusted', 'push', 'vapid'); VACUUM;");
       copy.close();
     },
     close: () => db.close(),

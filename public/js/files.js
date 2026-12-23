@@ -6,6 +6,8 @@ import { look, looking, closeLook } from './quicklook.js';
 import { saveLook } from './prefs.js';
 import { currentLook } from './wallpaper.js';
 import { showThumb } from './thumbs.js';
+import { shareFile } from './share.js';
+import { openHistory } from './history.js';
 
 let clipboard = null; // {cut, paths}
 let dragging = null; // paths being dragged from one of our own views
@@ -324,6 +326,8 @@ export class FolderView {
       !many && !item.dir && kindOf(item) !== 'text' && { label: 'Open as text', run: () => openEditor(item) },
       !many && { label: 'Quick Look', run: () => this.look(item) },
       { label: many || item.dir ? 'Download as zip' : 'Download', run: () => download(this.chosen()) },
+      !many && { label: 'Share…', run: () => shareFile(item) },
+      !many && !item.dir && { label: 'Earlier versions…', run: () => openHistory(item) },
       !many && kindOf(item) === 'image' && { label: 'Use as wallpaper', run: () => saveLook({ image: item.path }) },
       null,
       { label: 'Cut', disabled: fixed, run: () => this.setClipboard(true) },

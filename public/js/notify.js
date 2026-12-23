@@ -1,10 +1,14 @@
 // Notifications: calendar and task reminders, messages from installed apps, and
-// the panel behind the clock. Reminders need the desktop open in some tab.
+// the panel behind the clock. The server sends the same reminders to devices where
+// that's turned on (push.js).
 import { h, picture, toast } from './ui.js';
 import { currentLook } from './wallpaper.js';
 import { api } from './api.js';
 import { deviceLook, mainVolume } from './prefs.js';
-import { between, dateText } from './dates.js';
+import { dateText, here } from './dates.js';
+import { reminders as dueBetween, ringing, isQuiet } from './when.js';
+import { pushing, keepPush } from './push.js';
+import * as clock from './clock.js';
 import * as calendar from './calendar.js';
 import * as tasks from './tasks.js';
 
@@ -14,9 +18,10 @@ export const SOUNDS = {
   pluck: { name: 'Pluck', notes: [[587.3, 0, 0.3]], type: 'triangle' },
   knock: { name: 'Knock', notes: [[190, 0, 0.09, 90], [190, 0.15, 0.09, 90]], type: 'triangle' },
 };
+const ALARM = { notes: [0, 0.18, 0.36, 0.54].map((t) => [t % 0.36 ? 1175 : 988, t, 0.16]), type: 'triangle' };
 let ctx;
-export function playSound(id = currentLook().sound ?? 'chime') {
-  const s = Object.hasOwn(SOUNDS, id) && SOUNDS[id];
+export const playSound = (id = currentLook().sound ?? 'chime') => play(Object.hasOwn(SOUNDS, id) && SOUNDS[id]);
+function play(s) {
   const volume = mainVolume() * (currentLook().alertVolume ?? 0.7);
   if (!s || !volume) return;
   ctx ??= new AudioContext();
@@ -35,10 +40,7 @@ export function playSound(id = currentLook().sound ?? 'chime') {
   }
 }
 
-export function quiet() {
-  const l = currentLook();
-  return !!l.quiet || (!!l.quietAuto && between(l.quietFrom ?? '22:00', l.quietTo ?? '07:00'));
-}
+export const quiet = () => isQuiet(currentLook(), here.clock(Date.now()));
 
 let history = [];
 try { history = JSON.parse(localStorage.getItem('notices')) ?? []; } catch { /* start fresh */ }
@@ -48,51 +50,53 @@ const keep = (list) => {
   window.dispatchEvent(new Event('notices-changed'));
 };
 
-/** app decides whether it's muted; run opens whatever the notification is about. */
-export function notify({ app, title, body = '', run }) {
+/** The computer's own notification, for when this page isn't in front. */
+function outside(title, body, run) {
+  // With push on, the server's message is already on its way to this device.
+  if (!document.hidden || pushing() || !deviceLook().desktopAlerts || window.Notification?.permission !== 'granted') return;
+  const n = new Notification(title, { body, icon: '/favicon.svg' });
+  n.onclick = () => { window.focus(); n.close(); run?.(); };
+}
+
+/** app decides whether it's muted; run opens whatever the notification is about; seen: only list it. */
+export function notify({ app, title, body = '', run, seen = false }) {
   if (currentLook().muted?.includes(app)) return;
   keep([{ app, title, body, at: Date.now() }, ...history]);
-  if (quiet()) return;
+  if (seen || quiet()) return;
   toast(body ? `${title}: ${body}` : title, run && { action: { label: 'Show', run } });
   playSound();
-  if (document.hidden && deviceLook().desktopAlerts && window.Notification?.permission === 'granted') {
-    const n = new Notification(title, { body, icon: '/favicon.svg' });
-    n.onclick = () => { window.focus(); n.close(); run?.(); };
-  }
+  outside(title, body, run);
+}
+
+/** An alarm or timer: rings for a minute or until you stop it, also during Do Not Disturb. */
+function ring({ app, title, body }) {
+  if (currentLook().muted?.includes(app)) return;
+  keep([{ app, title, body, at: Date.now() }, ...history]);
+  let n = 0;
+  play(ALARM);
+  const sound = setInterval(() => (++n < 40 ? play(ALARM) : clearInterval(sound)), 1500);
+  toast(`${title}: ${body}`, { stay: true, action: { label: 'Stop', run: () => clearInterval(sound) } });
+  outside(title, body, RUN.clock);
+}
+let lastRing = 0;
+async function checkClock() {
+  const now = Date.now();
+  // Shared by all tabs, like the reminders below.
+  const from = Math.max(Number(localStorage.getItem('rang')) || now - 2000, now - 10 * MIN);
+  localStorage.setItem('rang', now);
+  if (now <= from || (document.querySelector('.sign-in') && !document.documentElement.classList.contains('locked'))) return;
+  if (!ringing(clock.doc.data, from, now, here).length) return;
+  // It may have been stopped on another device since.
+  await clock.doc.refresh().catch(() => {});
+  if (lastRing < now) ringing(clock.doc.data, from, now, here).forEach(ring);
+  lastRing = now;
 }
 
 const MIN = 60_000;
-const at = (day, time) => new Date(`${day}T${time}`).getTime();
-/** Everything to be reminded of after `from` and up to `to` (both in ms). */
-export function reminders(events, todo, from, to, look = {}) {
-  const out = [];
-  const morning = look.remindAt ?? '09:00';
-  if (look.remindEvents !== false) {
-    for (const ev of events) {
-      const lead = ev.remind === 'none' ? null : Number(ev.remind || (look.remindBefore ?? 10));
-      if (lead === null) continue;
-      // Look at each day an event could be on and still be announced now.
-      const last = calendar.key(new Date(to + lead * MIN));
-      for (let d = new Date(from); calendar.key(d) <= last; d.setDate(d.getDate() + 1)) {
-        const day = calendar.key(d);
-        if (!calendar.occurs(ev, day)) continue;
-        // All-day events are announced in the morning, that day or the day before.
-        const when = ev.start ? at(day, ev.start) - lead * MIN : at(day, morning) - (lead >= 1440 ? 1440 * MIN : 0);
-        if (when > from && when <= to) out.push({ app: 'calendar', title: ev.title, body: ev.start ? dateText(at(day, ev.start), { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : dateText(at(day, morning), { weekday: 'long', month: 'short', day: 'numeric' }) });
-      }
-    }
-  }
-  if (look.remindTasks !== false) {
-    for (const t of todo) {
-      if (t.done || !t.due) continue;
-      const when = at(t.due, morning);
-      if (when > from && when <= to) out.push({ app: 'tasks', title: t.text, body: 'Due today' });
-    }
-  }
-  return out;
-}
+/** The same rules as the server's, in this device's time zone. */
+export const reminders = (events, todo, from, to, look = {}) => dueBetween(events, todo, from, to, look, here);
 
-const RUN = { calendar: calendar.openCalendar, tasks: tasks.openTasks, backup: () => window.dispatchEvent(new CustomEvent('open-settings', { detail: 'backup' })) };
+const RUN = { calendar: calendar.openCalendar, tasks: tasks.openTasks, clock: clock.openClock, backup: () => window.dispatchEvent(new CustomEvent('open-settings', { detail: 'backup' })) };
 function check() {
   if (document.documentElement.classList.contains('locked') || document.querySelector('.sign-in')) return;
   const now = Date.now();
@@ -100,7 +104,7 @@ function check() {
   // last 12 hours is still announced.
   const from = Math.max(Number(localStorage.getItem('reminded')) || now - MIN, now - 12 * 60 * MIN);
   localStorage.setItem('reminded', now);
-  for (const r of reminders(calendar.doc.data.events, tasks.doc.data.tasks, from, now, currentLook())) notify({ ...r, run: RUN[r.app] });
+  for (const r of reminders(calendar.doc.data.events, tasks.doc.data.tasks, from, now, currentLook())) notify({ ...r, run: RUN[r.app], seen: now - from > 2 * MIN && pushing() });
 }
 /** Say so once when an automatic backup fails, since nobody would notice otherwise. */
 async function checkBackups() {
@@ -111,12 +115,17 @@ async function checkBackups() {
   notify({ app: 'backup', title: 'Automatic backup failed', body: s.error, run: RUN.backup });
 }
 export async function startReminders() {
+  // Also after unlocking, or signing out later wouldn't stop them: that's a new session.
+  const keep = () => keepPush().catch(() => {});
+  keep();
+  window.addEventListener('signed-in', keep);
   checkBackups();
   setInterval(checkBackups, 30 * MIN);
-  const refresh = () => Promise.all([calendar.doc.refresh(), tasks.doc.refresh()]).catch(() => {});
+  const refresh = () => Promise.all([calendar.doc.refresh(), tasks.doc.refresh(), clock.doc.refresh()]).catch(() => {});
   await refresh();
   check();
   setInterval(check, 15_000);
+  setInterval(checkClock, 1000);
   setInterval(() => !document.documentElement.classList.contains('locked') && !document.querySelector('.sign-in') && refresh(), 5 * MIN);
 }
 

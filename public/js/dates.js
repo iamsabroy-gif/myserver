@@ -1,17 +1,12 @@
 // Dates and times, written the way chosen in Settings → Date & Region.
 import { currentLook } from './wallpaper.js';
+import { formatter, between as within } from './when.js';
 
 const made = new Map();
 export function dateText(date, options) {
   const { locale, clock24 } = currentLook();
   const id = JSON.stringify([locale, clock24, options]);
-  if (!made.has(id)) {
-    const time = options.hour || options.timeStyle;
-    const cycle = time && clock24 !== undefined && clock24 !== null ? { hourCycle: clock24 ? 'h23' : 'h12' } : {};
-    // Without this, a 24-hour clock shows "9:05" instead of "09:05".
-    const digits = options.hour && clock24 ? { hour: '2-digit' } : {};
-    made.set(id, new Intl.DateTimeFormat(locale || undefined, { ...options, ...cycle, ...digits }));
-  }
+  if (!made.has(id)) made.set(id, formatter({ locale, clock24 }, options));
   return made.get(id).format(date);
 }
 
@@ -28,7 +23,13 @@ export function firstDay() {
 }
 
 /** Is it now between two "20:00" times? Works across midnight. */
-export function between(from, to, date = new Date()) {
-  const now = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-  return from <= to ? now >= from && now < to : now >= from || now < to;
-}
+export const between = (from, to, date = new Date()) => within(from, to, here.clock(date.getTime()));
+
+const two = (n) => String(n).padStart(2, '0');
+/** This device's own time zone, in the form when.js works with. */
+export const here = {
+  day: (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`; },
+  clock: (ms) => { const d = new Date(ms); return `${two(d.getHours())}:${two(d.getMinutes())}`; },
+  at: (day, time) => new Date(`${day}T${time}`).getTime(),
+  say: dateText,
+};

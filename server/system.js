@@ -92,6 +92,11 @@ export function openSystem(dataDir, files, store) {
     for (const t of store.listTrash()) if (t.deleted < Date.now() - days * 864e5) await files.deleteForever(t.id);
   }
 
+  const tidy = async () => {
+    await emptyOldTrash().catch((e) => console.error('Emptying old Trash failed:', e.message));
+    await files.tidyVersions().catch((e) => console.error('Clearing old versions failed:', e.message));
+  };
+
   const system = {
     async info(address) {
       commit ??= await git('rev-parse', '--short', 'HEAD').catch(() => '');
@@ -108,7 +113,7 @@ export function openSystem(dataDir, files, store) {
     },
 
     async usage() {
-      const out = { photos: 0, videos: 0, music: 0, documents: 0, other: 0, trash: 0, apps: 0, previews: 0 };
+      const out = { photos: 0, videos: 0, music: 0, documents: 0, other: 0, trash: 0, versions: 0, apps: 0, previews: 0 };
       const largest = [];
       await walk(files.root, (abs, size) => {
         out[kindOf[path.extname(abs).toLowerCase()] ?? 'other'] += size;
@@ -117,7 +122,7 @@ export function openSystem(dataDir, files, store) {
           largest.sort((a, b) => b.size - a.size).splice(8);
         }
       });
-      for (const [key, dir] of [['trash', 'trash'], ['apps', 'apps'], ['previews', 'thumbs']]) await walk(path.join(dataDir, dir), (_, size) => { out[key] += size; });
+      for (const [key, dir] of [['trash', 'trash'], ['versions', 'versions'], ['apps', 'apps'], ['previews', 'thumbs']]) await walk(path.join(dataDir, dir), (_, size) => { out[key] += size; });
       return { kinds: out, largest, disk: await files.disk() };
     },
     async clearPreviews() {
@@ -161,7 +166,7 @@ export function openSystem(dataDir, files, store) {
         awake.kill();
         awake = null;
       }
-      emptyOldTrash().catch((e) => console.error('Emptying old Trash failed:', e.message));
+      tidy();
     },
     close() {
       clearInterval(timer);

@@ -1,6 +1,7 @@
 // Notes: Markdown files in the Notes folder, saved as you type.
 import { api, filesChanged } from './api.js';
-import { h, iconButton, attempt, toast, confirmBox } from './ui.js';
+import { h, iconButton, attempt, toast, confirmBox, snippet } from './ui.js';
+import { openHistory } from './history.js';
 import { openWindow } from './wm.js';
 import { markdown } from './markdown.js';
 import { unsaved } from './apps.js';
@@ -21,7 +22,8 @@ export async function openNotes() {
   let reading = true;
 
   const list = h('div.side-list', { role: 'list' });
-  const filter = h('input', { type: 'search', placeholder: 'Search notes', 'aria-label': 'Search notes', oninput: () => drawList() });
+  const filter = h('input', { type: 'search', placeholder: 'Search notes', 'aria-label': 'Search notes', oninput: () => { inside = new Map(); drawList(); clearTimeout(looking); looking = setTimeout(lookInside, 250); } });
+  let inside = new Map(), looking; // path → where the words are, for notes that contain them
   const title = h('input.note-title', { 'aria-label': 'Title', placeholder: 'Title', onchange: () => rename() });
   const box = h('textarea', { 'aria-label': 'Note', placeholder: 'Start writing…', spellcheck: currentLook().spelling !== false, 'data-autofocus': '' });
   const page = h('div.prose', { ondblclick: (e) => !e.target.closest('input, a') && setReading(false) });
@@ -47,7 +49,7 @@ export async function openNotes() {
     iconButton('list', 'List', () => prefix('- ')), iconButton('check', 'Checklist', () => prefix('- [ ] ')));
   tools.addEventListener('pointerdown', (e) => e.preventDefault()); // keep the selection
   const remove = iconButton('trash', 'Move note to Trash', () => trash());
-  const editor = h('div.note', { hidden: true }, h('div.toolbar', {}, tools, state, toggle, remove), title, box, page);
+  const editor = h('div.note', { hidden: true }, h('div.toolbar', {}, tools, state, iconButton('backup', 'Earlier versions', versions), toggle, remove), title, box, page);
   const blank = h('p.empty', {}, 'Choose a note, or make a new one.');
 
   const dirty = () => note && box.value !== note.saved;
@@ -92,7 +94,7 @@ export async function openNotes() {
       try {
         let r;
         try {
-          r = await put(file(n.title), { overwrite: true, ifMtime: n.mtime });
+          r = await put(file(n.title), { overwrite: true, ifMtime: n.mtime, auto: true });
         } catch (e) {
           if (e.status !== 409) throw e;
           // Someone else changed it. Keep both versions rather than choosing one.
@@ -155,6 +157,11 @@ export async function openNotes() {
     title.focus();
     title.select();
   }
+  async function versions() {
+    if (!(await save())) return;
+    const item = { path: file(note.title), name: `${note.title}.md` };
+    if (await openHistory(item)) open(item);
+  }
   async function trash() {
     if (!(await save())) return;
     const path = file(note.title);
@@ -173,11 +180,19 @@ export async function openNotes() {
 
   function drawList() {
     const want = filter.value.trim().toLowerCase();
-    const shown = notes.filter((n) => n.name.toLowerCase().includes(want));
+    const shown = notes.filter((n) => n.name.toLowerCase().includes(want) || inside.has(n.path));
     list.replaceChildren(...shown.map((n) => h('button', {
       type: 'button', className: note && n.path === file(note.title) ? 'here' : '', onclick: () => open(n),
-    }, h('strong', {}, n.name.replace(/\.md$/, '')), h('small', {}, dateText(n.mtime, { month: 'short', day: 'numeric', year: 'numeric' })))),
+    }, h('strong', {}, n.name.replace(/\.md$/, '')), h('small', {}, inside.has(n.path) ? snippet(inside.get(n.path)) : dateText(n.mtime, { month: 'short', day: 'numeric', year: 'numeric' })))),
     ...(shown.length ? [] : [h('p.empty', {}, want ? 'Nothing found.' : 'No notes yet.')]));
+  }
+  async function lookInside() {
+    const want = filter.value.trim();
+    if (!want) return;
+    const { found } = await api.searchText(want, `${DIR}/`).catch(() => ({ found: [] }));
+    if (want !== filter.value.trim()) return;
+    inside = new Map(found.map((f) => [f.path, f.snippet]));
+    drawList();
   }
   async function load() {
     try {

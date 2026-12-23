@@ -2,6 +2,9 @@ import { Doc } from './api.js';
 import { h, iconButton, attempt, dialog } from './ui.js';
 import { openWindow } from './wm.js';
 import { dateText, firstDay } from './dates.js';
+import { occurs } from './when.js';
+
+export { occurs };
 
 export const doc = new Doc('calendar', { events: [] });
 const pad = (n) => String(n).padStart(2, '0');
@@ -9,18 +12,6 @@ const pad = (n) => String(n).padStart(2, '0');
 export const key = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 export const parse = (k) => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
 const REPEATS = { none: 'Never', daily: 'Every day', weekly: 'Every week', monthly: 'Every month', yearly: 'Every year' };
-
-/** Does this event fall on this day? Repeats on the 31st use the last day of shorter months. */
-export function occurs(ev, k) {
-  if (k === ev.date) return true;
-  if (k < ev.date || !ev.repeat || ev.repeat === 'none') return false;
-  if (ev.repeat === 'daily') return true;
-  const a = parse(ev.date), b = parse(k);
-  if (ev.repeat === 'weekly') return a.getDay() === b.getDay();
-  if (ev.repeat === 'yearly' && a.getMonth() !== b.getMonth()) return false;
-  const last = new Date(b.getFullYear(), b.getMonth() + 1, 0).getDate();
-  return b.getDate() === Math.min(a.getDate(), last);
-}
 
 export const clock = (t) => dateText(new Date(`2000-01-01T${t}`), { hour: 'numeric', minute: '2-digit' });
 export const REMINDERS = { '': 'As set in Settings', none: 'None', 0: 'When it starts', 5: '5 minutes before', 10: '10 minutes before', 30: '30 minutes before', 60: '1 hour before', 1440: '1 day before' };

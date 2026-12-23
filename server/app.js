@@ -15,6 +15,9 @@ import { openSystem } from './system.js';
 import { sendBackup, openBackups } from './backup.js';
 import { openTwoFactor } from './twofactor.js';
 import { zipOf } from './archive.js';
+import { openSearch } from './search.js';
+import { openShares } from './shares.js';
+import { openPush } from './push.js';
 import { RESTART } from './supervise.js';
 
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
@@ -57,7 +60,7 @@ const WELCOME = `Welcome to your server.
 This is an ordinary text file. Edit it, or throw it away.
 `;
 
-export async function createApp({ dataDir, terminal = false, stop }) {
+export async function createApp({ dataDir, terminal = false, stop, pushFetch }) {
   await fs.mkdir(dataDir, { recursive: true });
   const firstRun = !(await fs.stat(path.join(dataDir, 'files')).catch(() => null));
   const store = openStore(path.join(dataDir, 'myserver.db'));
@@ -75,12 +78,15 @@ export async function createApp({ dataDir, terminal = false, stop }) {
   const system = openSystem(dataDir, files, store);
   const backups = openBackups(dataDir, store);
   const two = openTwoFactor(store);
+  const search = openSearch(dataDir, files);
+  const shares = openShares(store, files);
+  const push = openPush(store, { fetch: pushFetch });
   const boot = randomUUID();
 
   // ---- password guessing: 10 failures per address, then a 15 minute wait
   const attempts = new Map();
-  function countAttempt(req) {
-    const key = req.socket.remoteAddress;
+  function countAttempt(from) {
+    const key = typeof from === 'string' ? from : from.socket.remoteAddress;
     const now = Date.now();
     for (const [k, v] of attempts) if (v.until < now) attempts.delete(k);
     const a = attempts.get(key) ?? { n: 0, until: now + 15 * 60_000 };
@@ -139,12 +145,12 @@ export async function createApp({ dataDir, terminal = false, stop }) {
   const attachment = (name, how = 'attachment') =>
     `${how}; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16))}`;
 
-  async function sendFile(req, res, url) {
-    const abs = await files.resolve(url.searchParams.get('path') ?? '');
+  const sendRaw = async (req, res, url) => sendFile(req, res, await files.resolve(url.searchParams.get('path') ?? ''), url.searchParams.has('download'));
+  async function sendFile(req, res, abs, download, name = path.basename(abs)) {
     const s = await fs.stat(abs);
     if (!s.isFile()) throw new HttpError(400, 'Not a file');
-    const type = INLINE_TYPES[path.extname(abs).slice(1).toLowerCase()];
-    const inline = type && !url.searchParams.has('download');
+    const type = INLINE_TYPES[path.extname(name).slice(1).toLowerCase()];
+    const inline = type && !download;
     const etag = `"${s.mtimeMs}-${s.size}"`;
     res.setHeader('ETag', etag);
     res.setHeader('Cache-Control', 'private, no-cache');
@@ -152,7 +158,7 @@ export async function createApp({ dataDir, terminal = false, stop }) {
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Content-Type', type ?? 'application/octet-stream');
     res.setHeader('Content-Disposition',
-      attachment(path.basename(abs), inline ? 'inline' : 'attachment'));
+      attachment(name, inline ? 'inline' : 'attachment'));
     // Chrome's PDF viewer refuses to run in a sandbox; a PDF can't script this page anyway.
     res.setHeader('Content-Security-Policy',
       type === 'application/pdf' ? "frame-ancestors 'self'" : "sandbox; default-src 'none'; style-src 'unsafe-inline'");
@@ -210,6 +216,7 @@ export async function createApp({ dataDir, terminal = false, stop }) {
 
   const priv = {
     'POST /api/logout': (req, res) => {
+      push.endSession(store.sessionId(cookieToken(req)));
       store.endSession(cookieToken(req));
       terminals.closeAll();
       two.forget(trustToken(req));
@@ -227,8 +234,13 @@ export async function createApp({ dataDir, terminal = false, stop }) {
     'POST /api/sessions/end': async (req) => {
       const { id } = await readJson(req);
       two.forgetAll(); // or a device you sign out could return with just the password
-      if (id === undefined) store.endOtherSessions(cookieToken(req));
-      else store.endSessionById(String(id));
+      if (id === undefined) {
+        store.endOtherSessions(cookieToken(req));
+        push.endOthers(store.sessionId(cookieToken(req)));
+      } else {
+        store.endSessionById(String(id));
+        push.endSession(String(id));
+      }
     },
     'POST /api/password': async (req, res) => {
       const { current, password } = await readJson(req);
@@ -237,7 +249,10 @@ export async function createApp({ dataDir, terminal = false, stop }) {
       ok();
       await store.setPassword(newPassword(password)); // also signs out every other device
       two.forgetAll();
-      setCookie(req, res, store.createSession(req.headers['user-agent']));
+      const session = store.createSession(req.headers['user-agent']);
+      push.endOthers(store.sessionId(cookieToken(req)));
+      push.moveSession(store.sessionId(cookieToken(req)), store.sessionId(session));
+      setCookie(req, res, session);
     },
     'GET /api/2fa': () => two.status(),
     'POST /api/2fa': async (req) => {
@@ -245,6 +260,7 @@ export async function createApp({ dataDir, terminal = false, stop }) {
       if (action === 'enable') {
         const r = two.enable(code);
         store.endOtherSessions(cookieToken(req));
+        push.endOthers(store.sessionId(cookieToken(req)));
         return r;
       }
       if (action !== 'start' && action !== 'disable') throw new HttpError(400, 'Invalid request');
@@ -261,14 +277,15 @@ export async function createApp({ dataDir, terminal = false, stop }) {
     'GET /api/disk': () => files.disk(),
     'GET /api/list': (req, res, url) => files.list(url.searchParams.get('path') ?? ''),
     'GET /api/search': (req, res, url) => files.search(url.searchParams.get('q') ?? ''),
-    'GET /api/raw': sendFile,
-    'HEAD /api/raw': sendFile,
+    'GET /api/raw': sendRaw,
+    'HEAD /api/raw': sendRaw,
     'PUT /api/write': (req, res, url) => {
       const m = url.searchParams.get('ifMtime');
       return files.write(url.searchParams.get('path') ?? '', req, {
         overwrite: url.searchParams.has('overwrite'),
         ifMtime: m === null ? null : Number(m),
         mtime: Number(url.searchParams.get('mtime')),
+        auto: url.searchParams.has('auto'),
       });
     },
     'POST /api/mkdir': async (req) => files.mkdir((await readJson(req)).path),
@@ -301,6 +318,21 @@ export async function createApp({ dataDir, terminal = false, stop }) {
       res.setHeader('Content-Disposition', attachment(`${name}.zip`));
       await pipeline(zipOf(d.paths), res);
     },
+    'GET /api/search/text': (req, res, url) => search.find(url.searchParams.get('q') ?? '', url.searchParams.get('under') ?? ''),
+    'GET /api/versions': (req, res, url) => files.versions(url.searchParams.get('path') ?? ''),
+    'GET /api/versions/raw': (req, res, url) => {
+      const v = files.versionFile(url.searchParams.get('id'));
+      return sendFile(req, res, v.file, url.searchParams.has('download'), path.basename(v.path));
+    },
+    'POST /api/versions/restore': async (req) => files.restoreVersion((await readJson(req)).id),
+    'POST /api/versions/clear': () => files.clearVersions(),
+    'GET /api/shares': () => shares.list(),
+    'POST /api/shares': async (req) => shares.create(await readJson(req)),
+    'POST /api/shares/remove': async (req) => shares.remove((await readJson(req)).token),
+    'GET /api/push': () => ({ key: push.publicKey(), devices: push.list() }),
+    'POST /api/push': async (req) => push.subscribe(await readJson(req), store.sessionId(cookieToken(req))),
+    'POST /api/push/remove': async (req) => push.remove((await readJson(req)).id),
+    'POST /api/push/test': async (req) => push.test((await readJson(req)).id),
     'GET /api/trash': () => store.listTrash(),
     'POST /api/trash': async (req) => {
       for (const p of listOf((await readJson(req)).paths)) await files.trash(p);
@@ -324,7 +356,7 @@ export async function createApp({ dataDir, terminal = false, stop }) {
 
   const docName = (url) => {
     const name = url.searchParams.get('name') ?? '';
-    if (!/^(calendar|tasks|bookmarks|app:[a-z0-9-]+)$/.test(name)) throw new HttpError(400, 'Invalid request');
+    if (!/^(calendar|tasks|bookmarks|contacts|clock|app:[a-z0-9-]+)$/.test(name)) throw new HttpError(400, 'Invalid request');
     return name;
   };
   Object.assign(priv, {
@@ -383,7 +415,7 @@ export async function createApp({ dataDir, terminal = false, stop }) {
   });
 
   async function serveStatic(req, res, url) {
-    const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname).slice(1);
+    const rel = url.pathname === '/' ? 'index.html' : /^\/s\/[^/]+$/.test(url.pathname) ? 'share.html' : decodeURIComponent(url.pathname).slice(1);
     const abs = path.join(PUBLIC, rel);
     const type = STATIC_TYPES[path.extname(abs)];
     if (!abs.startsWith(PUBLIC + path.sep) || !type || rel.includes('\0')) throw new HttpError(404, 'Not found');
@@ -399,6 +431,9 @@ export async function createApp({ dataDir, terminal = false, stop }) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     const reading = req.method === 'GET' || req.method === 'HEAD';
+    const share = /^\/s\/[^/]+\//.test(url.pathname);
+    if (share && !reading && req.headers['x-myserver'] !== '1') throw new HttpError(403, 'Forbidden');
+    if (share) return answer(res, await shares.serve(req, res, url, { sendFile, attachment, readJson, countAttempt }));
     if (!url.pathname.startsWith('/api/')) {
       if (!reading) throw new HttpError(405, 'Method not allowed');
       if (url.pathname.startsWith('/app/')) return apps.serve(req, res, url.pathname);
@@ -414,7 +449,9 @@ export async function createApp({ dataDir, terminal = false, stop }) {
       route = Object.hasOwn(priv, key) ? priv[key] : null;
     }
     if (!route) throw new HttpError(404, 'Not found');
-    const result = await route(req, res, url);
+    answer(res, await route(req, res, url));
+  }
+  function answer(res, result) {
     if (res.writableEnded || res.headersSent) return;
     res.setHeader('Content-Type', 'application/json');
     res.setHeader('Cache-Control', 'no-store');
@@ -449,8 +486,10 @@ export async function createApp({ dataDir, terminal = false, stop }) {
   server.on('close', () => {
     system.close();
     backups.close();
+    push.close();
+    search.close();
     terminals.closeAll();
     store.close();
   });
-  return { server, store, backups };
+  return { server, store, backups, push, search };
 }

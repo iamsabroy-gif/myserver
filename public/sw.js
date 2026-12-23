@@ -10,3 +10,26 @@ self.addEventListener('fetch', (e) => {
   if (e.request.mode !== 'navigate' || new URL(e.request.url).pathname !== '/') return;
   e.respondWith(fetch(e.request).catch(() => new Response(PAGE, { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } })));
 });
+
+// Notifications from the server, also when the desktop is closed.
+const isSafari = /Safari\//.test(self.navigator.userAgent) && !/Chrome\/|Chromium\//.test(self.navigator.userAgent);
+self.addEventListener('push', (e) => {
+  let m = {};
+  try { m = e.data.json(); } catch { /* show something anyway: browsers insist */ }
+  e.waitUntil((async () => {
+    const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    // An open desktop shows its own message. Safari wants to see one every time.
+    if (!isSafari && m.app !== 'settings' && pages.some((c) => c.visibilityState === 'visible' && new URL(c.url).pathname === '/')) return;
+    await self.registration.showNotification(m.title || 'Reminder', { body: m.body ?? '', icon: '/icons/192.png', tag: `${m.app} ${m.title} ${m.body}`, requireInteraction: m.app === 'clock', data: { app: m.app ?? '' } });
+  })());
+});
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const { app } = e.notification.data;
+  e.waitUntil((async () => {
+    const page = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).find((c) => new URL(c.url).pathname === '/');
+    if (!page) return self.clients.openWindow(`/?open=${encodeURIComponent(app)}`);
+    page.postMessage({ open: app });
+    await page.focus();
+  })());
+});

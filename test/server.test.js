@@ -3,12 +3,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { deflateRawSync, crc32 } from 'node:zlib';
+import { deflateRawSync, deflateSync, crc32 } from 'node:zlib';
+import { createECDH, createDecipheriv, createPublicKey, hkdfSync, verify } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../server/app.js';
 import { parsePmset } from '../server/system.js';
 import { totp, base32 } from '../server/twofactor.js';
+import { encrypt } from '../server/push.js';
+import { excerpt } from '../server/search.js';
+import { pdfText } from '../server/pdftext.js';
+import { zoneNamed, ringing } from '../public/js/when.js';
 
 let dir, app, base, cookie;
 const PW = 'correct horse battery';
@@ -531,4 +536,229 @@ test('automatic backups run when due, keep a few, and notice a missing drive', a
   s = await (await call('GET', '/api/system/backups')).json();
   assert.ok(s.list.length === 1 && !s.error && s.folder.endsWith('backups'));
   await fs.rm(drive, { recursive: true });
+});
+
+// ---- earlier versions ----
+
+test('overwriting keeps the earlier version, which follows the file', async () => {
+  const put = (body, more = '') => call('PUT', `/api/write?path=Documents/v.txt&overwrite${more}`, body);
+  const list = async (p = 'Documents/v.txt') => (await call('GET', `/api/versions?path=${q(p)}`)).json();
+  await put('one');
+  assert.deepEqual(await list(), []);
+  await put('two');
+  await put('three');
+  assert.equal((await list()).length, 2);
+  const [newest, oldest] = await list();
+  assert.equal(await (await call('GET', `/api/versions/raw?id=${newest.id}`)).text(), 'two');
+  assert.equal((await call('POST', '/api/versions/restore', { id: oldest.id })).status, 200);
+  assert.equal(await fs.readFile(path.join(dir, 'files/Documents/v.txt'), 'utf8'), 'one');
+  assert.equal(await (await call('GET', `/api/versions/raw?id=${(await list())[0].id}`)).text(), 'three', 'what it replaced is kept too');
+
+  await put('typing 1', '&auto');
+  await put('typing 12', '&auto');
+  assert.equal((await list()).length, 3, 'typing doesn’t fill the list');
+  await put('', '&auto');
+  assert.equal((await list()).length, 4, 'unless a lot disappears');
+
+  await call('POST', '/api/move', { from: 'Documents', to: 'Docs %_' });
+  assert.equal((await list('Docs %_/v.txt')).length, 4);
+  await call('POST', '/api/move', { from: 'Docs %_', to: 'Documents' });
+  await call('POST', '/api/trash', { paths: ['Documents/v.txt'] });
+  assert.equal((await list()).length, 0);
+  assert.equal((await call('GET', `/api/versions/raw?id=${oldest.id}`)).status, 404);
+  const [t] = await (await call('GET', '/api/trash')).json();
+  await call('POST', '/api/trash/restore', { ids: [t.id] });
+  assert.equal((await list()).length, 4);
+  for (let i = 0; i < 60; i++) await put(`n${i}`);
+  assert.equal((await list()).length, 50);
+  assert.equal((await fs.readdir(path.join(dir, 'versions'))).length, app.store.allVersions().length, 'nothing is left behind');
+  await call('POST', '/api/trash', { paths: ['Documents/v.txt'] });
+  const [u] = await (await call('GET', '/api/trash')).json();
+  await call('POST', '/api/trash/delete', { ids: [u.id] });
+  assert.equal(app.store.allVersions().filter((v) => app.store.getVersion(v.id).path.includes('v.txt') || app.store.getVersion(v.id).path.includes(u.id)).length, 0);
+  assert.equal((await fs.readdir(path.join(dir, 'versions'))).length, app.store.allVersions().length);
+});
+
+// ---- shared links ----
+
+test('a shared link opens only what was shared', async () => {
+  const f = path.join(dir, 'files');
+  await fs.mkdir(path.join(f, 'Shared/sub'), { recursive: true });
+  await fs.writeFile(path.join(f, 'Shared/a.txt'), 'hello');
+  await fs.writeFile(path.join(f, 'Shared/sub/b.html'), '<script>1</script>');
+  await fs.writeFile(path.join(f, 'Shared2.txt'), 'private');
+  await fs.symlink(path.join(f, 'Shared2.txt'), path.join(f, 'Shared/link.txt'));
+  await fs.symlink(path.join(f, 'Documents'), path.join(f, 'Shared/dirlink'));
+  assert.equal((await call('POST', '/api/shares', { path: '', days: 0 })).status, 400);
+  const { token } = await (await call('POST', '/api/shares', { path: 'Shared', days: 7 })).json();
+  const see = (what, opts = {}) => fetch(`${base}/s/${token}/${what}`, opts); // no cookie
+  const l = await (await see('list')).json();
+  assert.deepEqual(l.items.map((i) => i.name).sort(), ['a.txt', 'sub']);
+  assert.equal(await (await see('raw?path=a.txt')).text(), 'hello');
+  assert.match((await see('raw?path=sub/b.html')).headers.get('content-disposition'), /^attachment/);
+  for (const p of ['../Shared2.txt', 'sub/../../Shared2.txt', 'link.txt', 'dirlink', 'dirlink/v.txt', 'nope']) assert.ok((await see(`raw?path=${q(p)}`)).status >= 400, p);
+  assert.equal((await see('list?path=dirlink')).status, 404);
+  assert.equal((await fetch(`${base}/api/list?path=Shared`)).status, 401, 'nothing else opens up');
+  assert.equal((await fetch(`${base}/s/${'x'.repeat(22)}/list`)).status, 404);
+  assert.equal((await fetch(`${base}/s/${token}`)).headers.get('content-type'), 'text/html; charset=utf-8');
+  await fs.writeFile(path.join(dir, 's.zip'), Buffer.from(await (await see('zip')).arrayBuffer()));
+  assert.ok(!execFileSync('unzip', ['-l', path.join(dir, 's.zip')]).toString().includes('link'));
+
+  await call('POST', '/api/move', { from: 'Shared', to: 'Documents/Moved' });
+  assert.equal((await (await see('list')).json()).name, 'Moved', 'follows a move');
+  await call('POST', '/api/trash', { paths: ['Documents/Moved'] });
+  assert.equal((await see('list')).status, 404, 'stops in the Trash');
+  await fs.mkdir(path.join(f, 'Documents/Moved'));
+  assert.equal((await see('list')).status, 404, 'and isn’t taken over by a new folder');
+  const [t] = await (await call('GET', '/api/trash')).json();
+  await call('POST', '/api/trash/restore', { ids: [t.id] });
+  assert.equal((await see('list')).status, 200);
+  assert.equal((await (await call('GET', '/api/shares')).json())[0].opened, 3);
+  await call('POST', '/api/shares/remove', { token });
+  assert.equal((await see('list')).status, 404);
+});
+
+test('a shared link can have a password and an end date', async () => {
+  await fs.writeFile(path.join(dir, 'files/pw.txt'), 'secret');
+  const { token } = await (await call('POST', '/api/shares', { path: 'pw.txt', days: 1, password: 'open sesame' })).json();
+  const to = (what, headers = {}, body) => fetch(`${base}/s/${token}/${what}`, { headers, ...(body && { method: 'POST', body: JSON.stringify(body) }) });
+  assert.equal((await to('list')).status, 401);
+  assert.equal((await to('raw')).status, 401);
+  assert.equal((await to('raw', { cookie: `share=${'0'.repeat(64)}` })).status, 401);
+  assert.equal((await to('open', { 'x-myserver': '1' }, { password: 'no' })).status, 403);
+  const r = await to('open', { 'x-myserver': '1' }, { password: 'open sesame' });
+  const jar = r.headers.get('set-cookie');
+  assert.match(jar, new RegExp(`HttpOnly; SameSite=Strict; Path=/s/${token}`));
+  assert.equal(await (await to('raw', { cookie: jar.split(';')[0] })).text(), 'secret');
+  const real = Date.now;
+  Date.now = () => real() + 16 * 60_000; // earlier tests used up some attempts
+  const tries = [];
+  for (let i = 0; i < 11; i++) tries.push((await to('open', { 'x-myserver': '1' }, { password: 'no' })).status);
+  assert.equal(tries.at(-1), 429);
+  assert.equal((await call('POST', '/api/2fa', { action: 'disable', password: 'wrong' })).status, 403, 'visitors can’t lock the owner out');
+  Date.now = real;
+  assert.equal((await (await call('GET', '/api/shares')).json()).find((s) => s.token === token).password, true, 'the hash stays on the server');
+  Date.now = () => real() + 2 * 864e5;
+  try { assert.equal((await to('raw', { cookie: jar.split(';')[0] })).status, 404); } finally { Date.now = real; }
+});
+
+// ---- words inside files ----
+
+test('search finds words inside text files and PDFs', async () => {
+  const f = path.join(dir, 'files');
+  await fs.mkdir(path.join(f, 'Notes'), { recursive: true });
+  await fs.writeFile(path.join(f, 'Notes/trip.md'), '# Trip\nWe stay at the Café Zebra near the আমার সোনার বাংলা station');
+  await fs.writeFile(path.join(f, 'data.csv'), 'zebra crossing\0binary');
+  // A small PDF by hand: one compressed page, one plain, split words and an escape.
+  const content = 'BT /F1 12 Tf 72 700 Td (Quarter\\154y) Tj 60 0 Td (zeb) Tj [(ra) -400 (herd)] TJ T* ET';
+  const z = deflateSync(Buffer.from(content));
+  const pdf = Buffer.concat([Buffer.from(`%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1/Resources<</Font<</F1 5 0 R>>>>>> endobj\n3 0 obj <</Type/Page/Parent 2 0 R/Contents 4 0 R>> endobj\n5 0 obj <</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj\n4 0 obj <</Filter/FlateDecode/Length ${z.length}>> stream\n`), z, Buffer.from('\nendstream endobj\ntrailer <</Root 1 0 R>>')]);
+  assert.equal(pdfText(pdf).trim(), 'Quarterly zebra herd');
+  await fs.writeFile(path.join(f, 'report.pdf'), pdf);
+  await fs.writeFile(path.join(f, 'broken.pdf'), Buffer.concat([pdf.subarray(0, 300), Buffer.alloc(50)]));
+  const find = async (w, under = '') => (await (await call('GET', `/api/search/text?q=${q(w)}&under=${q(under)}`)).json()).found;
+  await app.search.refresh();
+  assert.deepEqual((await find('zebr')).map((r) => r.path).sort(), ['Notes/trip.md', 'report.pdf']);
+  assert.match((await find('cafe zebra'))[0].snippet, /\x01Café\x02 \x01Zebra\x02/);
+  assert.equal((await find('সোনার')).length, 1);
+  assert.deepEqual((await find('zebra', 'Notes/')).map((r) => r.path), ['Notes/trip.md']);
+  assert.deepEqual(await find('" OR * NOT ('), []);
+  await call('POST', '/api/move', { from: 'report.pdf', to: 'Documents/r2.pdf' });
+  await fs.writeFile(path.join(f, 'Notes/trip.md'), 'nothing here');
+  assert.deepEqual((await find('zebra')).map((r) => r.path), ['Documents/r2.pdf']);
+});
+
+// ---- notifications ----
+
+test('excerpts show where the words are', () => {
+  const text = `${'filler words here '.repeat(40)}the budget. ${'more filler '.repeat(40)}the Résumé and the budgets for May ${'end '.repeat(80)}`;
+  const s = excerpt(text, ['budget', 'resume']);
+  assert.match(s, /^….* the \x01Résumé\x02 and the \x01budgets\x02 for May end .*…$/);
+  assert.ok(s.length < 220);
+  assert.equal(excerpt('nothing', ['budget']), null);
+  assert.equal(excerpt('cat', ['cat']), '\x01cat\x02');
+  const start = Date.now();
+  excerpt('spam '.repeat(400_000), ['spam', 'sp']);
+  assert.ok(Date.now() - start < 1500);
+});
+
+test('push messages are encrypted as RFC 8291 says', () => {
+  const b = (s) => Buffer.from(s, 'base64url');
+  const out = encrypt('When I grow up, I want to be a watermelon', {
+    p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4', auth: 'BTBZMqHH6r4Tts7J_aSIgg',
+  }, b('DGv6ra1nlYgDCS1FRnbzlw'), b('yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw'));
+  assert.equal(out.toString('base64url'), 'DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN');
+});
+
+test('time zones and clock changes', () => {
+  const ny = zoneNamed('America/New_York');
+  assert.equal(ny.at('2026-12-24', '09:00'), Date.parse('2026-12-24T14:00Z'));
+  assert.equal(ny.at('2026-07-04', '09:00'), Date.parse('2026-07-04T13:00Z'));
+  assert.equal(ny.at('2026-03-08', '02:30'), Date.parse('2026-03-08T07:30Z'), 'a time that’s skipped still comes');
+  assert.equal(ny.at('2026-03-08', '03:30'), Date.parse('2026-03-08T07:30Z'));
+  assert.equal(ny.day(Date.parse('2026-01-01T03:00Z')), '2025-12-31');
+  assert.equal(zoneNamed('Asia/Kolkata').at('2026-12-24', '09:00'), Date.parse('2026-12-24T03:30Z'));
+  const at = Date.parse('2026-12-24T14:00Z');
+  const alarm = { on: true, id: 'a', time: '09:00', days: [4] };
+  assert.equal(ringing({ alarms: [alarm] }, at - 1, at, ny).length, 1);
+  assert.equal(ringing({ alarms: [{ ...alarm, days: [5] }] }, at - 1, at, ny).length, 0);
+  assert.equal(ringing({ alarms: [{ ...alarm, days: [], date: '2026-12-24' }], timers: [{ id: 't', end: at }] }, at - 1, at, ny).length, 2);
+  assert.equal(ringing({ alarms: [alarm] }, at, at + 9e4, ny).length, 0, 'once only');
+});
+
+test('reminders reach devices, once, in their own time zone', async () => {
+  const own = await fs.mkdtemp(path.join(os.tmpdir(), 'push-'));
+  const sent = [];
+  let answer = 201;
+  const a = await createApp({ dataDir: own, pushFetch: async (url, o) => { sent.push({ url, ...o }); return new Response(null, { status: answer }); } });
+  await new Promise((r) => a.server.listen(0, '127.0.0.1', r));
+  await a.store.setPassword(PW);
+  const go = async (url, body, session) => (await fetch(`http://127.0.0.1:${a.server.address().port}${url}`, { method: 'POST', headers: { 'x-myserver': '1', cookie: `sid=${session}` }, body: JSON.stringify(body) }));
+  const [one, other] = [a.store.createSession('phone'), a.store.createSession('mac')];
+  const device = createECDH('prime256v1');
+  device.generateKeys();
+  const keys = { p256dh: device.getPublicKey('base64url'), auth: Buffer.alloc(16, 7).toString('base64url') };
+  assert.equal((await go('/api/push', { endpoint: 'http://push.test/1', keys, zone: 'Asia/Kolkata' }, one)).status, 400);
+  assert.equal((await go('/api/push', { endpoint: 'https://push.test/1', keys, zone: 'Nowhere/X' }, one)).status, 400);
+  assert.equal((await go('/api/push', { endpoint: 'https://push.test/1', keys, zone: 'Asia/Kolkata' }, one)).status, 200);
+  assert.equal((await go('/api/push', { endpoint: 'https://push.test/2', keys, zone: 'America/New_York' }, other)).status, 200);
+  const start = Date.now() + 864e5;
+  const day = zoneNamed('Asia/Kolkata').day(start);
+  a.store.saveDoc('calendar', 0, { events: [{ title: 'broken', date: 'x', start: '09:00' }, { title: 'Dentist', date: day, start: '23:30', remind: '10' }] });
+  const at = zoneNamed('Asia/Kolkata').at(day, '23:20');
+  await a.push.tick(at - 1000);
+  sent.length = 0;
+  await a.push.tick(at + 1000);
+  await a.push.tick(at + 11_000);
+  assert.deepEqual(sent.map((s) => s.url), ['https://push.test/1']);
+  // Read it the way the phone would.
+  const m = sent[0].body, salt = m.subarray(0, 16), theirs = m.subarray(21, 86);
+  const secret = hkdfSync('sha256', device.computeSecret(theirs), Buffer.alloc(16, 7), Buffer.concat([Buffer.from('WebPush: info\0'), device.getPublicKey(), theirs]), 32);
+  const d = createDecipheriv('aes-128-gcm', Buffer.from(hkdfSync('sha256', secret, salt, 'Content-Encoding: aes128gcm\0', 16)), Buffer.from(hkdfSync('sha256', secret, salt, 'Content-Encoding: nonce\0', 12)));
+  d.setAuthTag(m.subarray(-16));
+  const text = d.update(m.subarray(86, -16)).toString().slice(0, -1);
+  assert.equal(JSON.parse(text).title, 'Dentist');
+  // And check the signature as the push service would.
+  const [, t, k] = /^vapid t=(.+), k=(.+)$/.exec(sent[0].headers.Authorization);
+  const [h1, h2, sig] = t.split('.'), pub = Buffer.from(k, 'base64url');
+  const key = createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256', x: pub.subarray(1, 33).toString('base64url'), y: pub.subarray(33).toString('base64url') } });
+  assert.ok(verify('sha256', Buffer.from(`${h1}.${h2}`), { key, dsaEncoding: 'ieee-p1363' }, Buffer.from(sig, 'base64url')));
+  assert.equal(JSON.parse(Buffer.from(h2, 'base64url')).aud, 'https://push.test');
+
+  // Do Not Disturb holds back reminders, but not a timer you set.
+  a.store.saveSettings({ quiet: true });
+  a.store.saveDoc('calendar', 1, { events: [{ title: 'Hush', date: day, start: '23:31', remind: '0' }] });
+  a.store.saveDoc('clock', 0, { timers: [{ id: 't', label: 'Tea', end: at + 660_000 }], alarms: [] });
+  sent.length = 0;
+  await a.push.tick(at + 665_000);
+  assert.equal(sent.length, 2, 'the timer, on both devices');
+
+  await go('/api/sessions/end', {}, other);
+  assert.equal(a.push.list().length, 1, 'signing a device out also stops its notifications');
+  answer = 410;
+  await go('/api/push/test', { id: a.push.list()[0].id }, other);
+  assert.equal(a.push.list().length, 0, 'a browser that’s gone is forgotten');
+  a.server.closeAllConnections();
+  await new Promise((r) => a.server.close(r));
+  await fs.rm(own, { recursive: true });
 });

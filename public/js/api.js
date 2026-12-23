@@ -1,5 +1,7 @@
 import { dateText } from './dates.js';
 
+export { formatSize, kindOf } from './kinds.js';
+
 const q = encodeURIComponent;
 
 async function request(method, url, body) {
@@ -26,9 +28,11 @@ export const api = {
   put: (url, body) => json('PUT', url, body),
   list: (path) => json('GET', `/api/list?path=${q(path)}`),
   search: (text) => json('GET', `/api/search?q=${q(text)}`),
+  /** Files with these words in them: {found, more} */
+  searchText: (text, under = '') => json('GET', `/api/search/text?q=${q(text)}&under=${q(under)}`),
   raw: (path) => request('GET', `/api/raw?path=${q(path)}`),
-  save: (path, blob, { overwrite = false, ifMtime } = {}) =>
-    json('PUT', `/api/write?path=${q(path)}${overwrite ? '&overwrite' : ''}${ifMtime ? `&ifMtime=${ifMtime}` : ''}`, blob),
+  save: (path, blob, { overwrite = false, ifMtime, auto = false } = {}) =>
+    json('PUT', `/api/write?path=${q(path)}${overwrite ? '&overwrite' : ''}${ifMtime ? `&ifMtime=${ifMtime}` : ''}${auto ? '&auto' : ''}`, blob),
 };
 
 export const rawUrl = (path, download) => `/api/raw?path=${q(path)}${download ? '&download' : ''}`;
@@ -103,22 +107,4 @@ export const join = (dir, name) => (dir ? `${dir}/${name}` : name);
 export const dirname = (p) => p.split('/').slice(0, -1).join('/');
 export const basename = (p) => p.split('/').at(-1);
 
-export function formatSize(n) {
-  if (n < 1000) return `${n} B`;
-  const units = ['kB', 'MB', 'GB', 'TB'];
-  let i = -1;
-  do { n /= 1000; i++; } while (n >= 999.5 && i < units.length - 1);
-  return `${n < 10 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
-}
 export const formatDate = (ms) => dateText(ms, { dateStyle: 'medium', timeStyle: 'short' });
-
-const KINDS = {
-  image: 'png jpg jpeg gif webp avif bmp ico svg heic heif',
-  video: 'mp4 m4v webm mov ogv',
-  audio: 'mp3 m4a wav ogg opus flac aac',
-  pdf: 'pdf',
-  text: 'txt md markdown log csv tsv json jsonl xml yaml yml toml ini conf cfg env html htm css scss js mjs cjs ts jsx tsx py rb php go rs java kt c h cpp hpp cs swift sh bash zsh fish ps1 bat sql lua pl r tex srt vtt dockerfile makefile gitignore',
-  archive: 'zip tar gz tgz bz2 xz 7z rar',
-};
-const byExt = new Map(Object.entries(KINDS).flatMap(([k, v]) => v.split(' ').map((e) => [e, k])));
-export const kindOf = (item) => (item.dir ? 'folder' : byExt.get(item.name.split('.').at(-1).toLowerCase()) ?? 'other');
