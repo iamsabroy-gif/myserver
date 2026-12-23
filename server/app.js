@@ -11,6 +11,7 @@ import { openApps } from './apps.js';
 import { openMedia } from './media.js';
 import { openAi } from './ai.js';
 import { openTerminals } from './terminal.js';
+import { openBrowser } from './browser.js';
 import { openSystem } from './system.js';
 import { sendBackup, openBackups } from './backup.js';
 import { openTwoFactor } from './twofactor.js';
@@ -63,7 +64,7 @@ const WELCOME = `Welcome to your server.
 This is an ordinary text file. Edit it, or throw it away.
 `;
 
-export async function createApp({ dataDir, terminal = false, stop, pushFetch }) {
+export async function createApp({ dataDir, terminal = false, browser: browserOptions = {}, stop, pushFetch }) {
   await fs.mkdir(dataDir, { recursive: true });
   const firstRun = !(await fs.stat(path.join(dataDir, 'files')).catch(() => null));
   const store = openStore(path.join(dataDir, 'myserver.db'));
@@ -78,6 +79,7 @@ export async function createApp({ dataDir, terminal = false, stop, pushFetch }) 
   const media = await openMedia(dataDir, files, store);
   const ai = openAi(store);
   const terminals = openTerminals(terminal);
+  const browser = openBrowser({ dataDir, files, validSession: (t) => store.validSession(t), ...browserOptions });
   const uploads = await openUploads(dataDir, files);
   const system = openSystem(dataDir, files, store, uploads);
   const backups = openBackups(dataDir, store);
@@ -225,6 +227,7 @@ export async function createApp({ dataDir, terminal = false, stop, pushFetch }) 
       push.endSession(store.sessionId(cookieToken(req)));
       store.endSession(cookieToken(req));
       terminals.closeAll();
+      browser.check();
       two.forget(trustToken(req));
       setTrust(req, res, 0);
       setCookie(req, res, '');
@@ -232,6 +235,7 @@ export async function createApp({ dataDir, terminal = false, stop, pushFetch }) 
     // Unlike signing out, this leaves terminals running for when you come back.
     'POST /api/lock': (req, res) => {
       store.endSession(cookieToken(req));
+      browser.check();
       // Unlocking takes only the password for a day, on this device.
       if (two.isOn() && !two.trusts(trustToken(req))) setTrust(req, res, 1);
       setCookie(req, res, '');
@@ -247,6 +251,7 @@ export async function createApp({ dataDir, terminal = false, stop, pushFetch }) 
         store.endSessionById(String(id));
         push.endSession(String(id));
       }
+      browser.check();
     },
     'POST /api/password': async (req, res) => {
       const { current, password } = await readJson(req);
@@ -431,6 +436,12 @@ export async function createApp({ dataDir, terminal = false, stop, pushFetch }) 
     'PUT /api/ai/key': async (req) => ai.setKey((await readJson(req)).key),
     'POST /api/ai/chat': async (req, res) => ai.chat(await readJson(req, 20e6), res),
 
+    'GET /api/browser': () => browser.status(),
+    'POST /api/browser': (req) => browser.ticket(cookieToken(req)),
+    'POST /api/browser/clear': () => browser.clear(),
+    'GET /api/browser/history': (req, res, url) => browser.history(url),
+    'POST /api/browser/forget': async (req) => { await browser.forget((await readJson(req)).url); },
+    'GET /api/browser/icon': (req, res, url) => browser.icon(res, url.searchParams.get('site') ?? ''),
     'POST /api/term': async (req) => terminals.start(await readJson(req)),
     'GET /api/term/stream': (req, res, url) => terminals.stream(url.searchParams.get('id'), res),
     'POST /api/term/input': async (req) => terminals.input(await readJson(req)),
@@ -505,6 +516,12 @@ export async function createApp({ dataDir, terminal = false, stop, pushFetch }) 
       res.end(JSON.stringify({ error: message }));
     });
   });
+  server.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => {});
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/browser/live') browser.connect(req, socket, head, url, cookieToken(req));
+    else socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+  });
   server.requestTimeout = 0; // the default would cut off uploads after 5 minutes
   server.on('close', () => {
     system.close();
@@ -514,5 +531,5 @@ export async function createApp({ dataDir, terminal = false, stop, pushFetch }) 
     terminals.closeAll();
     store.close();
   });
-  return { server, store, backups, push, search };
+  return { server, store, backups, push, search, browser };
 }

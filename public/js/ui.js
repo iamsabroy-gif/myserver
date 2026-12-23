@@ -40,7 +40,7 @@ const LINE = {
   sidebar: 'M4 5h16v14H4zM10 5v14',
   play: 'M8 5l11 7-11 7z', pause: 'M8 5v14M16 5v14', next: 'M6 5l9 7-9 7zM18 5v14', prev: 'M18 5l-9 7 9 7zM6 5v14',
   shuffle: 'M4 7h3l10 10h3M4 17h3l3-3M14 10l3-3h3M18 5l2 2-2 2M18 15l2 2-2 2',
-  plus: 'M12 5v14M5 12h14', send: 'M12 20V5M6 11l6-6 6 6', stop: 'M7 7h10v10H7z',
+  plus: 'M12 5v14M5 12h14', dots: 'M12 5.5h.01M12 12h.01M12 18.5h.01', star: 'M12 3.500l2.700 5.500 6 .9-4.300 4.200 1 6L12 17.300 6.600 20.100l1-6L3.300 9.900l6-.9z', warn: 'M12 4l9 16H3zM12 10v5M12 17.500h.01', send: 'M12 20V5M6 11l6-6 6 6', stop: 'M7 7h10v10H7z',
   check: 'M4 12l5 5L20 6', list: 'M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01', bold: 'M7 5h6a3.5 3.5 0 010 7H7zM7 12h7a3.5 3.5 0 010 7H7z',
   italic: 'M10 5h8M6 19h8M14 5l-4 14', heading: 'M6 5v14M18 5v14M6 12h12', eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 100 6 3 3 0 000-6', pencil: 'M4 20l1-5L16 4l4 4L9 19z',
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6',
@@ -92,6 +92,7 @@ const PICTURES = {
   recipes: app('recipes', '<g fill="none" stroke="#fff" stroke-width="2.600" stroke-linecap="round"><path d="M13 11v7q0 4 3.500 4T20 18v-7M16.500 11v26"/></g><path d="M33 37V11q-6.500 3-6.500 11.500 0 3.500 4 3.500V37z" fill="#fff" stroke="#fff" stroke-linejoin="round"/>'),
   budget: app('budget', '<path d="M11 17q0-3 3-3h19v4h1q3 0 3 3v12q0 3-3 3H14q-3 0-3-3z" fill="#fff"/><path d="M14 18h20" stroke="#1d7f86" stroke-width="1.600"/><circle cx="32" cy="27" r="2.500" fill="#1d7f86"/>'),
   recorder: app('recorder', '<g stroke="#ff5a52" stroke-width="2.800" stroke-linecap="round"><path d="M10 22v4M14.700 18v12M19.300 21v6M24 11v26M28.700 17v14M33.300 20v8M38 22.500v3"/></g>'),
+  browser: app('browser', '<circle cx="24" cy="24" r="14" fill="#fff"/><path d="M24 12.500v3M24 32.500v3M12.500 24h3M32.500 24h3" stroke="#8fb4dc" stroke-width="1.800" stroke-linecap="round"/><path d="M32.500 15.500L26.300 26.300 21.700 21.700z" fill="#ff5147"/><path d="M15.500 32.500l6.200-10.800 4.600 4.600z" fill="#b9c4d1"/>'),
   store: app('store', '<path d="M24 12v16M17 22l7 7 7-7M13 36h22" fill="none" stroke="#fff" stroke-width="3.400" stroke-linecap="round" stroke-linejoin="round"/>'),
   web: app('web', '<g fill="none" stroke="#fff" stroke-width="2.200"><circle cx="24" cy="24" r="12.5"/><ellipse cx="24" cy="24" rx="5.5" ry="12.5"/><path d="M12 20h24M12 28h24"/></g>'),
   trash: '<path d="M10 12h28l-3 30q-.3 2-2 2H15q-1.700 0-2-2z" fill="url(#g-bin)"/><path d="M17 19l1.5 18M24 19v18M31 19l-1.5 18" fill="none" stroke="#7b8493" stroke-width="1.600" stroke-linecap="round"/><rect x="8" y="8" width="32" height="5" rx="2.5" fill="#e9edf2" stroke="#929aa8"/><path d="M19 8q0-3 2.5-3h5q2.5 0 2.5 3" fill="none" stroke="#929aa8" stroke-width="1.600"/>',
@@ -177,7 +178,7 @@ let openAnchor = null;
 export const dismissMenu = () => closeMenu();
 /** The menu bar button whose menu is showing, if any. */
 export const menuAnchor = () => openAnchor;
-/** items: {label, run, danger, disabled} or null for a divider */
+/** items: {label, run, danger, disabled, keys} or null for a divider */
 export function menu(x, y, items, anchor = null) {
   closeMenu();
   openAnchor = anchor;
@@ -186,7 +187,7 @@ export function menu(x, y, items, anchor = null) {
     it ? h('button', {
       type: 'button', role: 'menuitem', disabled: it.disabled, className: it.danger ? 'danger' : '',
       onclick: () => { closeMenu(); it.run(); },
-    }, it.label) : h('hr')));
+    }, it.label, it.keys && h('kbd', { 'aria-hidden': 'true' }, it.keys)) : h('hr')));
   const outside = (e) => { if (!el.contains(e.target) && !anchor?.contains(e.target)) closeMenu(); };
   anchor?.setAttribute('aria-expanded', 'true');
   closeMenu = () => {

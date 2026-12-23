@@ -1,11 +1,12 @@
 import { Doc } from './api.js';
 import { h, iconButton, attempt, dialog } from './ui.js';
 import { openWindow, appWindow } from './wm.js';
+import { openUrl } from './browser.js';
 
-const doc = new Doc('bookmarks', { items: [] });
+export const doc = new Doc('bookmarks', { items: [] });
 
 /** "example.com" → a full address, or null if it isn't a web address. */
-function address(v) {
+export function address(v) {
   try {
     const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v : `https://${v}`);
     return ['http:', 'https:'].includes(u.protocol) && u.hostname ? u : null;
@@ -55,6 +56,7 @@ export const openBookmarks = appWindow('bookmarks', () => {
       h('div.mark-grid', {}, items.filter((i) => i.group === g).map((i) => h('div.mark-card', {},
         // Checked again here: this opens whatever is stored.
         h('a', { href: address(i.url)?.href, target: '_blank', rel: 'noopener noreferrer' }, h('b', { 'aria-hidden': 'true' }, [...i.title][0].toUpperCase()), h('span', {}, h('strong', {}, i.title), h('small', {}, address(i.url)?.hostname ?? ''))),
+        iconButton('globe', `Open ${i.title} in Browser`, () => openUrl(address(i.url)?.href)),
         iconButton('pencil', `Edit ${i.title}`, () => edit(i))))),
     ]).filter(Boolean), ...(items.length ? [] : [h('p.empty', {}, want ? 'Nothing found.' : 'No bookmarks yet.')]));
   };

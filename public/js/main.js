@@ -25,6 +25,7 @@ import { copyText } from './share.js';
 import { openAssistant } from './assistant.js';
 import { openTerminal } from './terminal.js';
 import { restoreWindows } from './reopen.js';
+import { openBrowser } from './browser.js';
 import { openNews } from './news.js';
 import { openHabits } from './habits.js';
 import { openRecipes } from './recipes.js';
@@ -40,6 +41,7 @@ const APPS = [
   { id: 'music', name: 'Music', run: openMusic },
   { id: 'calendar', name: 'Calendar', run: openCalendar },
   { id: 'tasks', name: 'Tasks', run: openTasks },
+  { id: 'browser', name: 'Browser', run: openBrowser },
   { id: 'bookmarks', name: 'Bookmarks', run: openBookmarks },
   { id: 'contacts', name: 'Contacts', run: openContacts },
   { id: 'clock', name: 'Clock', run: openClock },

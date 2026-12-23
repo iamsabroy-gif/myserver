@@ -4,7 +4,7 @@ COPY package.json ./
 COPY server ./server
 COPY public ./public
 COPY samples ./samples
-RUN mkdir /data && chown node:node /data
+RUN mkdir /data /browser && chown node:node /data /browser
 ENV DATA_DIR=/data HOST=0.0.0.0 PORT=8080
 USER node
 EXPOSE 8080

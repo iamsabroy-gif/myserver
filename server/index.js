@@ -12,14 +12,18 @@ async function main() {
   const host = process.env.HOST ?? '127.0.0.1';
   const port = Number(process.env.PORT ?? 8080);
 
-  let app;
+  let app, stopping = false;
   function stop(code = 0) {
-    app.server.close(() => process.exit(code));
+    if (stopping) return;
+    stopping = true;
+    // Chrome gets a moment to save cookies.
+    const saved = app.browser.close().catch(() => {});
+    app.server.close(() => saved.then(() => process.exit(code)));
     app.server.closeIdleConnections();
-    setTimeout(() => process.exit(code), 3000).unref();
+    setTimeout(() => process.exit(code), 4000).unref();
   }
   try {
-    app = await createApp({ dataDir, terminal: process.env.TERMINAL === '1', stop });
+    app = await createApp({ dataDir, terminal: process.env.TERMINAL === '1', browser: { enabled: process.env.BROWSER !== '0', socket: process.env.BROWSER_SOCKET || null }, stop });
   } catch (e) {
     if (['EACCES', 'EPERM', 'EROFS', 'ERR_SQLITE_ERROR'].includes(e.code)) {
       console.error(`Can't write to the data folder ${dataDir} (${e.message}).`);

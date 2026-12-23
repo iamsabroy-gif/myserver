@@ -52,10 +52,10 @@ layer.append(preview);
 let placed = null;
 /** Where the next window goes, as an earlier geometry() gave it. */
 export const placeNext = (g) => { placed = g; };
-/** Opens an app: its latest window if there is one, or, when called with true, always a new one. */
-export const appWindow = (app, open) => (fresh) => {
+/** Opens an app: its latest window if there is one, or, when called with true, always a new one. More arguments go to open(). */
+export const appWindow = (app, open) => (fresh, ...how) => {
   const mine = fresh !== true && wins.filter((w) => w.app === app).sort((p, r) => r.el.style.zIndex - p.el.style.zIndex)[0];
-  return mine ? mine.focus() : open();
+  return mine ? mine.focus() : open(...how);
 };
 /** A window's title, with a number when several have the same one. */
 export const windowName = (w) => {

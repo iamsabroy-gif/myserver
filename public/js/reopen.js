@@ -3,6 +3,7 @@ import { api, dirname } from './api.js';
 import { windows, placeNext, goSpace } from './wm.js';
 import { openFile } from './apps.js';
 import { openFiles } from './files.js';
+import { openBrowser } from './browser.js';
 import { openSettings } from './settings.js';
 import { currentLook } from './wallpaper.js';
 
@@ -31,6 +32,7 @@ async function reopen({ app, state }, apps) {
     const item = all.find((i) => i.path === state && !i.dir);
     return item && openFile(item, all, app === 'editor');
   }
+  if (app === 'browser') return openBrowser(true, { id: state });
   const a = apps.find((x) => x.id === app);
   // A web link opens a browser tab, which nobody asked for just now.
   if (a && !a.hidden && !app.startsWith('app:link-')) return a.run(true);

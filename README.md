@@ -2,7 +2,7 @@
 
 A personal desktop in the browser, running on your own server. It's built for one person.
 
-It comes with Files, Notes, Photos, Music, Calendar, Tasks, Contacts, Bookmarks, Clock, Calculator, News, Habits,
+It comes with Files, Notes, Photos, Music, Calendar, Tasks, Contacts, Browser, Bookmarks, Clock, Calculator, News, Habits,
 Recipes, Budget, Voice Recorder, a spreadsheet, a text editor, viewers for images, video, audio, PDFs and Word files,
 an AI assistant and a terminal. You can install more apps from the App Store window, or
 [write your own](docs/APPS.md).
@@ -101,6 +101,34 @@ paste a key, or start the server with `ANTHROPIC_API_KEY` set. What you type, an
 reads to answer you, are sent to Anthropic. It asks before it creates, changes or deletes anything.
 The model it uses needs an Anthropic organization with 30-day data retention.
 
+## Browser
+
+A real Chrome that runs on the server. Its picture comes to the window on your desktop, and your clicks and typing
+go back. So websites see your server, not the device you're using, and your tabs and sign-ins are the same everywhere.
+
+It needs Google Chrome, Chromium, Edge or Brave on the computer the server runs on. If you have one, there's nothing
+to set up. It uses its own profile in `data/browser`, separate from the Chrome you use yourself.
+
+With Docker, Chrome runs in a container of its own that can't see your files:
+
+```bash
+docker compose --profile browser up -d --build
+```
+
+- There are tabs, history, bookmarks, downloads (in Files → Downloads), uploads from Files, zoom and private data to clear.
+- ⌘T, ⌘W and ⌘N belong to the browser your desktop is in. Use ⌃T, ⌃W and ⌃N on a Mac, or Alt+T, Alt+W and Alt+N elsewhere.
+  ⌘L, ⌘R, ⌘F, ⌘D and ⌘1–9 mostly work as usual.
+- There's no sound, video isn't smooth, and Netflix and the like don't play. Some sites ask more often whether you're a
+  robot, and Google may refuse to let you sign in.
+- **Anyone who can sign in to your server can use the sites you're signed in to here.** Better not use it for your bank.
+- Chrome closes 10 minutes after the last window is gone, and your tabs come back when you open it again. It needs
+  about 1 GB of memory, so a VPS should have 4 GB.
+- History and open tabs are in `data/browser-history.json` and `data/browser-tabs.json`. Backups don't include them or the profile.
+
+Settings, as environment variables: `BROWSER=0` turns it off, `CHROME_PATH` says where Chrome is. If Chrome's sandbox can't
+start on your server, fix that rather than setting `BROWSER_SANDBOX=off`: without it, a bad web page that breaks out of
+Chrome can reach everything the server can.
+
 ## Terminal
 
 Off by default, because it gives anyone who is signed in the full power of the account running the
@@ -196,6 +224,7 @@ each with its license. The server is plain Node.js, the browser side is plain Ja
 - `server/apps.js`, `server/zip.js`: installing and serving third-party apps
 - `server/media.js`, `server/ai.js`, `server/terminal.js`: what Photos, Music, Assistant and Terminal need
 - `public/js/thirdparty.js`: runs third-party apps and enforces their permissions
+- `server/browser.js`, `server/chrome.js`, `server/ws.js`, `server/webhistory.js`, `public/js/browser.js`: Browser. `server/browser-agent.js` and `docker/` are for its container
 - `server/uploads.js`, `server/feeds.js`: uploads that can continue, and fetching pages for News and Recipes
 - `public/js/wm.js`, `public/js/overview.js`: windows, and moving between them
 - `public/js/sheet.js`, `public/js/formula.js`, `public/js/sheetfile.js`: the spreadsheet, its formulas and its files

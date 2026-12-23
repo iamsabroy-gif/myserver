@@ -11,3 +11,32 @@ services:
     volumes:
       - ./data:/data
       - ${BACKUPS:-./backups}:/backups
+      - browser:/browser
+    environment:
+      BROWSER_SOCKET: /browser/agent.sock
+
+  # Chrome for the Browser app, only with: docker compose --profile browser up -d --build
+  # It shares nothing with the server but one folder, so web pages stay far away from your files.
+  browser:
+    profiles: [browser]
+    build:
+      context: .
+      dockerfile: docker/browser.Dockerfile
+    init: true
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    networks: [browser]
+    volumes:
+      - browser:/browser
+    shm_size: 1gb
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      # Docker's own rules, plus the three calls that Chrome's sandbox is made with.
+      - seccomp:./docker/browser-seccomp.json
+
+networks:
+  browser:
+
+volumes:
+  browser:
