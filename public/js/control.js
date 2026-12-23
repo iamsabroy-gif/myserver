@@ -199,10 +199,6 @@ export function startBackground() {
   document.addEventListener('visibilitychange', () => { due(); stayOn(); });
   window.addEventListener('look-changed', tint);
   window.addEventListener('device-changed', () => { tint(); stayOn(); });
-  window.addEventListener('keydown', (e) => {
-    // e.code, because Option changes the letter on a Mac.
-    if (e.ctrlKey && e.altKey && e.code === 'KeyL') { e.preventDefault(); lock(); }
-  });
   setInterval(tick, 5000);
   tint();
   stayOn();

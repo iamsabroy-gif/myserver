@@ -1,4 +1,4 @@
-// Finds every photo or song and reads the date taken, or title and artist.
+// Finds every photo or song and reads the date and place taken, or title and artist.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -19,31 +19,59 @@ async function head(abs, bytes) {
   }
 }
 
-/** Date a JPEG was taken, in ms, or null. */
-export function exifDate(b) {
+/** When and where a photo was taken: {taken, lat, lon}, each only if known. */
+export function exif(b) {
   try {
-    if (b.readUInt16BE(0) !== 0xffd8) return null;
+    if (b.toString('latin1', 4, 8) === 'ftyp') {
+      // HEIC, as iPhones make: the same block, somewhere near the start.
+      for (const mark of ['Exif\0\0MM\0*', 'Exif\0\0II*\0']) {
+        const at = b.indexOf(mark, 0, 'latin1');
+        if (at > 0) return readExif(b.subarray(at + 6));
+      }
+      return {};
+    }
+    if (b.readUInt16BE(0) !== 0xffd8) return {};
     let at = 2;
     while (b[at] === 0xff && b[at + 1] !== 0xda) {
       if (b[at + 1] === 0xe1 && b.toString('latin1', at + 4, at + 8) === 'Exif') {
-        const t = b.subarray(at + 10);
-        const le = t.toString('latin1', 0, 2) === 'II';
-        const u16 = (o) => (le ? t.readUInt16LE(o) : t.readUInt16BE(o));
-        const u32 = (o) => (le ? t.readUInt32LE(o) : t.readUInt32BE(o));
-        const find = (ifd, tag) => {
-          for (let i = 0, n = u16(ifd); i < n; i++) if (u16(ifd + 2 + i * 12) === tag) return u32(ifd + 2 + i * 12 + 8);
-          return null;
-        };
-        const sub = find(u32(4), 0x8769);
-        const where = sub && find(sub, 0x9003);
-        const m = where && /^(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)/.exec(t.toString('latin1', where, where + 19));
-        const ms = m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() : NaN;
-        return ms > 0 ? ms : null;
+        return readExif(b.subarray(at + 10));
       }
       at += 2 + b.readUInt16BE(at + 2);
     }
   } catch { /* cut short or damaged */ }
-  return null;
+  return {};
+}
+function readExif(t) {
+  const out = {};
+  const le = t.toString('latin1', 0, 2) === 'II';
+  const u16 = (o) => (le ? t.readUInt16LE(o) : t.readUInt16BE(o));
+  const u32 = (o) => (le ? t.readUInt32LE(o) : t.readUInt32BE(o));
+  /** Where a tag's value is, or null. */
+  const find = (ifd, tag) => {
+    for (let i = 0, n = u16(ifd); i < n; i++) if (u16(ifd + 2 + i * 12) === tag) return ifd + 2 + i * 12 + 8;
+    return null;
+  };
+  const ptr = (ifd, tag) => { const v = find(ifd, tag); return v && u32(v); };
+  try {
+    const sub = ptr(u32(4), 0x8769);
+    const where = sub && ptr(sub, 0x9003);
+    const m = where && /^(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)/.exec(t.toString('latin1', where, where + 19));
+    const ms = m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() : NaN;
+    if (ms > 0) out.taken = ms;
+  } catch { /* cut short */ }
+  try {
+    const gps = ptr(u32(4), 0x8825);
+    const angle = (ref, tag, minus) => {
+      const r = find(gps, ref), v = ptr(gps, tag);
+      if (!r || !v) return NaN;
+      const part = (i) => { const d = u32(v + i * 8 + 4); return d ? u32(v + i * 8) / d : i ? 0 : NaN; };
+      return (part(0) + part(1) / 60 + part(2) / 3600) * (String.fromCharCode(t[r]) === minus ? -1 : 1);
+    };
+    const lat = gps ? angle(1, 2, 'S') : NaN, lon = gps ? angle(3, 4, 'W') : NaN;
+    // Cameras without a fix write zeroes.
+    if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && (lat || lon)) Object.assign(out, { lat: +lat.toFixed(5), lon: +lon.toFixed(5) });
+  } catch { /* cut short */ }
+  return out;
 }
 
 /** Title, artist, album and track from an MP3's ID3v2 tag. */
@@ -102,11 +130,11 @@ export async function openMedia(dataDir, files, store) {
           else if (d.isFile() && !d.name.startsWith('.') && exts.has(path.extname(d.name).toLowerCase())) {
             const e = await files.entry(abs).catch(() => null);
             if (!e) continue;
-            const sig = `${e.mtime}-${e.size}`;
+            const sig = `${e.mtime}-${e.size}${kind === 'image' ? '-2' : ''}`; // 2: with the place
             let info = store.mediaInfo(e.path, sig);
             if (!info) {
               const b = await head(abs, 256 * 1024).catch(() => Buffer.alloc(0));
-              info = kind === 'image' ? { taken: exifDate(b) } : id3(b);
+              info = kind === 'image' ? exif(b) : id3(b);
               store.saveMediaInfo(e.path, sig, info);
             }
             out.push({ ...e, ...info });

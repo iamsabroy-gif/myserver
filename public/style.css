@@ -545,3 +545,33 @@ mark { background: light-dark(#ffe48a, #7a6212); color: inherit; border-radius: 
   .version-body { grid-template: 34% minmax(0, 1fr) / 1fr; height: 60vh; } .version-list { border-right: 0; border-bottom: 1px solid var(--rule); }
   .tabs { gap: 0; } .tabs button { padding: 7px 8px; } .calc-keys button { height: 56px; } .calc .calc-input { font-size: 38px; } .share-row { padding: 8px 14px; }
 }
+
+/* ---- tags, desktops, shortcuts ---- */
+.t-red { background: #f0504a; } .t-orange { background: #f5973a; } .t-yellow { background: #f2c935; } .t-green { background: #4cbf5e; } .t-blue { background: #3d8bf2; } .t-purple { background: #a463d9; } .t-grey { background: #8f939c; }
+.tag-dots { display: inline-flex; vertical-align: middle; margin-left: 5px; } .tag-dots i { width: 9px; height: 9px; margin-left: -3px; border-radius: 50%; box-shadow: 0 0 0 1px var(--surface); }
+i.tag { width: 11px; height: 11px; margin: 0 4px 0 3px; border-radius: 50%; flex: none; } .star { color: light-dark(#a86a00, #f7c948); } .selected .star { color: inherit; } .side-tags { display: contents; }
+.places .space { flex: 1; min-height: 12px; } .places .side-tags button:last-child { margin-top: 0; }
+#menubar .spaces { padding: 0 8px; } .space-dots { display: flex; gap: 4px; } .space-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--ink); opacity: .35; } .space-dots .on { opacity: 1; }
+.recording-keys { border-color: var(--accent); color: var(--accent); } .prefs summary { padding: 4px 2px; font-weight: 600; } .prefs details .group { margin-top: 8px; }
+.dupes { flex: 1; min-height: 0; overflow: auto; padding: 0 14px 18px; } .dupe h3 { margin: 18px 0 4px; font-size: 14px; overflow-wrap: anywhere; } .dupe h3 small { font-weight: 400; } .dupe .trash-item { padding: 8px 4px; }
+@media (max-width: 700px) { .places .space { display: none; } }
+
+/* ---- Spreadsheet and Word ---- */
+.sheet { display: flex; flex-direction: column; height: 100%; min-width: 0; } .sheet .toolbar { flex: none; padding: 6px 10px; } .sheet .toolbar > span { color: var(--soft); margin: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet .toolbar .icon-btn { min-width: 30px; font-weight: 600; } .cell-format { max-width: 110px; }
+.cell-line { display: flex; flex: none; border-bottom: 1px solid var(--rule); } .cell-name { flex: none; min-width: 78px; padding: 5px 10px; border-right: 1px solid var(--rule); color: var(--soft); font-variant-numeric: tabular-nums; } .cell-bar { flex: 1; min-width: 0; border: 0; border-radius: 0; background: none; padding: 5px 10px; } .cell-bar:focus { outline-offset: -2px; }
+.sheet-scroll { flex: 1; min-height: 0; overflow: auto; position: relative; background: var(--surface); outline: none; touch-action: pan-x pan-y; }
+.sheet-inner { position: relative; }
+.sheet-corner { position: sticky; left: 0; top: 0; z-index: 4; width: 46px; height: 24px; margin-bottom: -24px; background: var(--raised); border: solid var(--rule); border-width: 0 1px 1px 0; }
+.col-heads { position: sticky; top: 0; z-index: 3; height: 24px; margin: 0 0 -24px 0; transform: translateX(46px); background: var(--raised); } .row-heads { position: sticky; left: 0; z-index: 2; width: 46px; height: 0; transform: translateY(24px); }
+.col-heads > div, .row-heads > div { position: absolute; display: grid; place-items: center; background: var(--raised); border: solid var(--rule); border-width: 0 1px 1px 0; color: var(--soft); font-size: 11px; user-select: none; -webkit-user-select: none; } .col-heads > .on, .row-heads > .on { color: var(--accent); font-weight: 700; background: color-mix(in srgb, var(--accent) 14%, var(--raised)); }
+.col-heads i { position: absolute; right: -4px; top: 0; width: 8px; height: 100%; cursor: col-resize; z-index: 1; }
+.cells { position: absolute; left: 46px; top: 24px; right: 0; bottom: 0; background: repeating-linear-gradient(transparent 0 23px, var(--rule) 23px 24px); }
+.col-line { position: absolute; background: var(--rule); pointer-events: none; }
+.cell { position: absolute; padding: 0 6px; line-height: 23px; overflow: hidden; white-space: pre; border-right: 1px solid transparent; font-variant-numeric: tabular-nums; pointer-events: none; } .cell.right { text-align: right; } .cell.center { text-align: center; } .cell.b { font-weight: 700; } .cell.i { font-style: italic; } .cell.bad { color: var(--danger); }
+.sheet-pick, .sheet-here { position: absolute; pointer-events: none; } .sheet-pick { background: var(--tint); outline: 1px solid var(--accent); outline-offset: -1px; } .sheet-here { outline: 2px solid var(--accent); outline-offset: -1px; } .sheet-scroll:not(:focus) .sheet-here { outline-color: var(--soft); }
+.cell-edit { position: absolute; z-index: 1; border: 0; border-radius: 0; padding: 0 6px; background: var(--surface); outline: 2px solid var(--accent) !important; box-shadow: 0 3px 12px rgb(0 0 0 / .25); }
+.sheet-foot { display: flex; align-items: center; flex: none; gap: 10px; border-top: 1px solid var(--rule); background: var(--raised); } .sheet-tabs { display: flex; flex: 1; min-width: 0; overflow-x: auto; } .sheet-tabs [role=tab] { border: 0; border-right: 1px solid var(--rule); border-radius: 0; background: none; padding: 6px 14px; white-space: nowrap; flex: none; } .sheet-tabs [aria-selected=true] { background: var(--surface); font-weight: 600; } .sheet-sum { padding: 0 12px; color: var(--soft); white-space: pre; font-variant-numeric: tabular-nums; }
+.paper-holder { flex: 1; min-height: 0; overflow: auto; background: var(--raised); padding: 22px; outline: none; } .paper { max-width: 720px; margin: auto; padding: 48px 56px; background: var(--surface); box-shadow: 0 1px 8px rgb(0 0 0 / .18); min-height: 100%; white-space: pre-wrap; } .column > .toolbar > span { color: var(--soft); }
+.paper img, .look-page img { max-width: 100%; height: auto; } .prose :is(.mid) { text-align: center; } .prose .end { text-align: right; } .prose td > p { margin: 0; } .look-page { flex: 1; align-self: stretch; overflow: auto; padding: 24px 30px; background: var(--surface); white-space: pre-wrap; }
+@media (max-width: 700px) { .paper { padding: 22px 18px; } .paper-holder { padding: 8px; } .sheet .toolbar { overflow-x: auto; } .sheet-sum { display: none; } }

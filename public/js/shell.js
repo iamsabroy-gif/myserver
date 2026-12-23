@@ -1,6 +1,6 @@
 // The menu bar along the top and the Dock along the bottom.
 import { h, picture, icon, iconButton, menu, menuAnchor, dismissMenu } from './ui.js';
-import { windows, activeWindow } from './wm.js';
+import { windows, activeWindow, goSpace, currentSpace, spaceCount } from './wm.js';
 import { currentLook, calm, dockHides } from './wallpaper.js';
 import { saveLook } from './prefs.js';
 import { dateText } from './dates.js';
@@ -48,6 +48,21 @@ function menuBar(app, toggleSearch) {
 
   const clock = h('button.clock', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', title: 'Today and notifications', onclick: () => panel(clock, 'Notifications', noticePanel) });
   const control = iconButton('sliders', 'Control Centre', () => panel(control, 'Control Centre', controlPanel));
+  const MAX_SPACES = 6;
+  const spaces = button('1', () => {
+    const n = spaceCount(), w = win();
+    return [
+      ...Array.from({ length: n }, (_, i) => ({ label: `${i === currentSpace() ? '✓ ' : ''}Desktop ${i + 1}`, run: () => goSpace(i) })),
+      null,
+      { label: 'New desktop', disabled: n >= MAX_SPACES, run: () => { saveLook({ spaces: n + 1 }); goSpace(n); } },
+      n > 1 && { label: 'Remove last desktop', run: () => saveLook({ spaces: n - 1 }) },
+      n > 1 && w && null,
+      ...(n > 1 && w ? Array.from({ length: n }, (_, i) => i !== currentSpace() && { label: `Move “${w.title.slice(0, 30)}” to Desktop ${i + 1}`, run: () => w.send(i) }) : []),
+    ].filter((i) => i !== false && i !== undefined);
+  }, { className: 'spaces', title: 'Desktops', 'aria-label': 'Desktops' });
+  const drawSpaces = () => spaces.replaceChildren(spaceCount() > 1 ? h('span.space-dots', {}, Array.from({ length: spaceCount() }, (_, i) => h('i', { className: i === currentSpace() ? 'on' : '' }))) : icon('desktop'));
+  for (const e of ['windows-changed', 'look-changed']) window.addEventListener(e, drawSpaces);
+  drawSpaces();
   const still = h('span.quiet', { title: 'Do Not Disturb is on' }, icon('moon'));
   const battery = h('span.battery', {});
   // Only some browsers say how the battery is doing.
@@ -98,7 +113,7 @@ function menuBar(app, toggleSearch) {
       windows().length > 0 && null,
       ...windows().map((w) => ({ label: `${w === win() ? '✓ ' : ''}${w.title}`, run: () => w.focus() })),
     ].filter((i) => i !== false), { className: 'window-menu' }),
-    h('span.space', {}), h('span', { id: 'menu-extras' }), still, battery, search, control, clock);
+    h('span.space', {}), h('span', { id: 'menu-extras' }), spaces, still, battery, search, control, clock);
   window.addEventListener('windows-changed', () => { name.textContent = app(win()?.app ?? 'files').name; });
   bar.hidden = false;
 }
@@ -159,7 +174,7 @@ function dock(getApps, app) {
   const click = (a) => {
     const mine = windows().filter((w) => w.app === a.id);
     if (!mine.length) return a.run?.();
-    const open = mine.filter((w) => !w.minimised);
+    const open = mine.filter((w) => !w.minimised && (w.space === currentSpace() || !mine.some((x) => !x.minimised && x.space === currentSpace())));
     if (!open.length) return mine.at(-1).focus();
     // Bring all of the app's windows forward, keeping their order.
     open.sort((p, q) => p.el.style.zIndex - q.el.style.zIndex).forEach((w) => w.focus());

@@ -9,7 +9,7 @@ export const openHistory = (item) => dialog((done) => {
   const stage = h('div.version-stage', {}, h('p.empty', {}, 'Loading…'));
   const restore = h('button.primary', { type: 'button', disabled: true }, 'Restore');
   const save = h('a.button', { hidden: true }, 'Download');
-  const kind = kindOf(item);
+  const kind = /\.[ct]sv$/i.test(item.name) ? 'text' : kindOf(item);
   let shown;
   const show = async (v, b) => {
     shown = v;

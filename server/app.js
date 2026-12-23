@@ -16,6 +16,8 @@ import { sendBackup, openBackups } from './backup.js';
 import { openTwoFactor } from './twofactor.js';
 import { zipOf } from './archive.js';
 import { openSearch } from './search.js';
+import { openUploads } from './uploads.js';
+import { fetchFeed } from './feeds.js';
 import { openShares } from './shares.js';
 import { openPush } from './push.js';
 import { RESTART } from './supervise.js';
@@ -23,11 +25,12 @@ import { RESTART } from './supervise.js';
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
 const SAMPLES = fileURLToPath(new URL('../samples', import.meta.url));
 const MIN_PASSWORD = 10;
+const LABELS = new Set(['star', 'red', 'orange', 'yellow', 'green', 'blue', 'purple', 'grey']);
 
 const STATIC_TYPES = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml',
-  '.png': 'image/png', '.webmanifest': 'application/manifest+json',
+  '.json': 'application/json', '.png': 'image/png', '.bcmap': 'application/octet-stream', '.pfb': 'application/octet-stream', '.ttf': 'font/ttf', '.webmanifest': 'application/manifest+json',
 };
 
 // Types the browser may show in place. Everything else, HTML above all, is sent
@@ -75,7 +78,8 @@ export async function createApp({ dataDir, terminal = false, stop, pushFetch }) 
   const media = await openMedia(dataDir, files, store);
   const ai = openAi(store);
   const terminals = openTerminals(terminal);
-  const system = openSystem(dataDir, files, store);
+  const uploads = await openUploads(dataDir, files);
+  const system = openSystem(dataDir, files, store, uploads);
   const backups = openBackups(dataDir, store);
   const two = openTwoFactor(store);
   const search = openSearch(dataDir, files);
@@ -140,6 +144,8 @@ export async function createApp({ dataDir, terminal = false, stop, pushFetch }) 
     if (!Array.isArray(v)) throw new HttpError(400, 'Invalid request');
     return v;
   };
+
+  const withLabels = (items) => items.map((i) => { const labels = store.labelsOf(i.path); return labels.length ? { ...i, labels } : i; });
 
   const downloads = new Map();
   const attachment = (name, how = 'attachment') =>
@@ -275,7 +281,24 @@ export async function createApp({ dataDir, terminal = false, stop, pushFetch }) 
       system.apply();
     },
     'GET /api/disk': () => files.disk(),
-    'GET /api/list': (req, res, url) => files.list(url.searchParams.get('path') ?? ''),
+    'GET /api/list': async (req, res, url) => withLabels(await files.list(url.searchParams.get('path') ?? '')),
+    // Everything with a tag, wherever it is. Without a name: every tag in use, by file.
+    'GET /api/labels': async (req, res, url) => {
+      const want = url.searchParams.get('label');
+      const all = store.labels().filter((l) => !want || l.label === want);
+      const found = await Promise.all([...new Set(all.map((l) => l.path))].map(async (p) => files.entry(await files.resolve(p)).catch(() => null)));
+      return withLabels(found.filter(Boolean));
+    },
+    'POST /api/labels': async (req) => {
+      const { paths, label, on } = await readJson(req);
+      if (!LABELS.has(label)) throw new HttpError(400, 'Invalid request');
+      for (const p of listOf(paths)) store.setLabel((await files.entry(await files.resolve(p))).path, label, on === true);
+    },
+    'GET /api/duplicates': () => files.duplicates(),
+    'POST /api/upload': async (req) => uploads.start(await readJson(req)),
+    'PUT /api/upload': (req, res, url) => uploads.add(url.searchParams.get('id'), Number(url.searchParams.get('at')), req),
+    'POST /api/upload/cancel': async (req) => uploads.cancel((await readJson(req)).id),
+    'POST /api/feed': async (req) => fetchFeed((await readJson(req)).url),
     'GET /api/search': (req, res, url) => files.search(url.searchParams.get('q') ?? ''),
     'GET /api/raw': sendRaw,
     'HEAD /api/raw': sendRaw,
@@ -356,7 +379,7 @@ export async function createApp({ dataDir, terminal = false, stop, pushFetch }) 
 
   const docName = (url) => {
     const name = url.searchParams.get('name') ?? '';
-    if (!/^(calendar|tasks|bookmarks|contacts|clock|app:[a-z0-9-]+)$/.test(name)) throw new HttpError(400, 'Invalid request');
+    if (!/^(calendar|tasks|bookmarks|contacts|clock|news|habits|recipes|budget|signature|app:[a-z0-9-]+)$/.test(name)) throw new HttpError(400, 'Invalid request');
     return name;
   };
   Object.assign(priv, {

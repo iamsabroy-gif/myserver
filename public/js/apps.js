@@ -18,6 +18,8 @@ export function openFile(item, siblings = [], asText = false) {
   if (kind === 'pdf') {
     return openWindow({ state: () => item.path, title: item.name, app: 'viewer', pic: 'pdf', width: 820, height: 900, content: h('iframe.pdf', { src: rawUrl(item.path), title: item.name }) });
   }
+  if (kind === 'sheet') return import('./sheet.js').then((m) => m.openSheet(item));
+  if (kind === 'word') return import('./docx.js').then((m) => m.openDocx(item));
   if (/\.zip$/i.test(item.name)) return openZip(item);
   return openUnknown(item);
 }

@@ -1,6 +1,6 @@
 // Brings back the windows that were open last time, where they were.
 import { api, dirname } from './api.js';
-import { windows, placeNext } from './wm.js';
+import { windows, placeNext, goSpace } from './wm.js';
 import { openFile } from './apps.js';
 import { openFiles } from './files.js';
 import { openSettings } from './settings.js';
@@ -26,7 +26,7 @@ export function forgetWindows() {
 async function reopen({ app, state }, apps) {
   if (app === 'files') return openFiles(state ?? '');
   if (app === 'settings') return openSettings(state);
-  if (app === 'editor' || app === 'viewer') {
+  if (app === 'editor' || app === 'viewer' || app === 'spreadsheet') {
     const all = await api.list(dirname(state)).catch(() => []);
     const item = all.find((i) => i.path === state && !i.dir);
     return item && openFile(item, all, app === 'editor');
@@ -38,6 +38,7 @@ async function reopen({ app, state }, apps) {
 
 export async function restoreWindows(apps) {
   let list = [];
+  const space = Number(sessionStorage.getItem('space')) || 0;
   try { list = JSON.parse(sessionStorage.getItem(KEY) ?? localStorage.getItem(KEY)) ?? []; } catch { /* start with none */ }
   if (currentLook().reopen !== false) {
     for (const w of list.slice(-12)) {
@@ -48,6 +49,7 @@ export async function restoreWindows(apps) {
       if (w.minimised && windows().length > before) windows().at(-1).minimise();
     }
   }
+  goSpace(space);
   watching = true;
   for (const e of ['windows-changed', 'windows-moved']) {
     window.addEventListener(e, () => { clearTimeout(timer); timer = setTimeout(() => watching && save(), 300); });

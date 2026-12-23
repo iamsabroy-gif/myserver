@@ -1,4 +1,4 @@
-import { api, rawUrl, upload, filesChanged, join, dirname, basename, formatSize, formatDate, kindOf } from './api.js';
+import { api, rawUrl, upload, uploadBig, filesChanged, join, dirname, basename, formatSize, formatDate, kindOf } from './api.js';
 import { h, icon, iconButton, picture, toast, attempt, confirmBox, promptBox, menu } from './ui.js';
 import { openWindow } from './wm.js';
 import { openFile, openEditor, unzip } from './apps.js';
@@ -8,6 +8,8 @@ import { currentLook } from './wallpaper.js';
 import { showThumb } from './thumbs.js';
 import { shareFile } from './share.js';
 import { openHistory } from './history.js';
+import { openDuplicates } from './duplicates.js';
+import { TAGS, STAR, tagName, tagPath, tagOf, dots, label } from './tags.js';
 
 let clipboard = null; // {cut, paths}
 let dragging = null; // paths being dragged from one of our own views
@@ -102,17 +104,19 @@ async function uploadAll(files, dir) {
   if (!files.length) return;
   const total = files.reduce((n, f) => n + f.file.size, 0);
   const abort = new AbortController();
-  const label = h('span', {});
+  const text = h('span', {});
   const bar = h('progress', { max: total || 1, value: 0 });
-  const card = h('div.toast.uploading', {}, h('div', {}, label, bar),
+  const wait = h('small', { hidden: true }, 'No connection. This carries on by itself once it’s back.');
+  const card = h('div.toast.uploading', {}, h('div', {}, text, bar, wait),
     h('button', { type: 'button', onclick: () => abort.abort() }, 'Cancel'));
   document.getElementById('toasts').append(card);
   const failed = [];
   let sent = 0, ok = 0;
   for (const [i, { file, path }] of files.entries()) {
-    label.textContent = files.length === 1 ? `Uploading ${file.name}` : `Uploading ${i + 1} of ${files.length}`;
+    text.textContent = files.length === 1 ? `Uploading ${file.name}` : `Uploading ${i + 1} of ${files.length}`;
     try {
-      await upload(join(dir, path), file, (n) => (bar.value = sent + Math.min(n, file.size)), abort.signal);
+      const progress = (n) => { bar.value = sent + Math.min(n, file.size); };
+      await (file.size > 8e6 ? uploadBig : upload)(join(dir, path), file, progress, abort.signal, (on) => { wait.hidden = !on; });
       ok++;
     } catch (e) {
       if (abort.signal.aborted) break;
@@ -128,6 +132,7 @@ async function uploadAll(files, dir) {
 }
 
 export function pickFiles(dir, accept) {
+  if (tagOf(dir)) return toast('Open a folder first');
   const input = h('input', {
     type: 'file', multiple: true, accept,
     onchange: () => uploadAll([...input.files].map((file) => ({ file, path: file.name })), dir),
@@ -136,6 +141,7 @@ export function pickFiles(dir, accept) {
 }
 
 async function newFolder(dir) {
+  if (tagOf(dir)) return toast('Open a folder first');
   const name = await promptBox({ title: 'New folder', value: 'New folder', button: 'Create' });
   if (!name) return;
   await attempt(() => api.post('/api/mkdir', { path: join(dir, name) }));
@@ -195,7 +201,8 @@ export class FolderView {
     const changed = path !== this.path;
     const ticket = (this.ticket = {});
     try {
-      const items = await api.list(path);
+      const tag = tagOf(path);
+      const items = await (tag ? api.get(`/api/labels?label=${tag}`) : api.list(path));
       if (this.ticket !== ticket) return; // a newer load overtook this one
       this.path = path;
       this.items = currentLook().hideDots ? items.filter((i) => !i.name.startsWith('.')) : items;
@@ -229,12 +236,12 @@ export class FolderView {
         ? showThumb(h('img.thumb', { loading: 'lazy', alt: '', draggable: false }), it, (img) => img.replaceWith(picture('image')))
         : picture(kind);
       const el = h('div.item', { role: 'option', draggable: true, title: it.name, 'data-path': it.path },
-        h('span.pic-box', {}, thumb), h('span.name', {}, it.name),
+        h('span.pic-box', {}, thumb), h('span.name', {}, it.labels?.includes(STAR) && h('span.star', { title: 'Favourite' }, '★ '), it.name, dots(it.labels)),
         this.layout === 'list' && [h('span.meta', {}, formatDate(it.mtime)), h('span.meta', {}, it.dir ? '' : formatSize(it.size))]);
       if (clipboard?.cut && clipboard.paths.includes(it.path)) el.classList.add('cut');
       frag.push(el);
     }
-    if (!this.items.length) frag.push(h('p.empty', {}, 'This folder is empty. Drop files here to upload them.'));
+    if (!this.items.length) frag.push(h('p.empty', {}, tagOf(this.path) ? 'Nothing here yet. Right-click a file and choose Tags and favourite.' : 'This folder is empty. Drop files here to upload them.'));
     this.el.replaceChildren(...frag);
     this.paint();
   }
@@ -307,6 +314,7 @@ export class FolderView {
     if (!item) {
       this.selected.clear();
       this.paint();
+      if (tagOf(this.path)) return;
       return menu(x, y, [
         { label: 'New folder', run: () => newFolder(this.path) },
         { label: 'New text file', run: () => newTextFile(this.path) },
@@ -323,9 +331,10 @@ export class FolderView {
     const fixed = this.chosen().some((i) => PROTECTED(i.path));
     menu(x, y, [
       { label: 'Open', run: () => this.open() },
-      !many && !item.dir && kindOf(item) !== 'text' && { label: 'Open as text', run: () => openEditor(item) },
+      !many && !item.dir && !['text', 'word'].includes(kindOf(item)) && !/\.xlsx$/i.test(item.name) && { label: 'Open as text', run: () => openEditor(item) },
       !many && { label: 'Quick Look', run: () => this.look(item) },
       { label: many || item.dir ? 'Download as zip' : 'Download', run: () => download(this.chosen()) },
+      { label: 'Tags and favourite…', run: () => this.showTags(x, y) },
       !many && { label: 'Share…', run: () => shareFile(item) },
       !many && !item.dir && { label: 'Earlier versions…', run: () => openHistory(item) },
       !many && kindOf(item) === 'image' && { label: 'Use as wallpaper', run: () => saveLook({ image: item.path }) },
@@ -339,6 +348,13 @@ export class FolderView {
       !many && { label: 'Rename…', disabled: fixed, run: () => rename(item) },
       { label: 'Move to Trash', danger: true, disabled: fixed, run: () => this.trashChosen() },
     ].filter((i) => i !== false));
+  }
+
+  showTags(x, y) {
+    const items = this.chosen();
+    const all = (l) => items.every((i) => i.labels?.includes(l));
+    const entry = (l, text) => ({ label: `${all(l) ? '✓ ' : ''}${text}`, run: () => label(items, l, !all(l)) });
+    menu(x, y, [entry(STAR, 'Favourite'), null, ...Object.keys(TAGS).map((t) => entry(t, tagName(t)))]);
   }
 
   // iPhones never send "contextmenu", so time the press ourselves.
@@ -364,7 +380,7 @@ export class FolderView {
     if (mod && k === 'a') { this.selected = new Set(this.items.map((i) => i.path)); this.paint(); }
     else if (mod && k === 'c') this.setClipboard(false);
     else if (mod && k === 'x') this.setClipboard(true);
-    else if (mod && k === 'v') paste(this.path);
+    else if (mod && k === 'v') { if (!tagOf(this.path)) paste(this.path); }
     else if (mod && k === 'backspace') this.trashChosen();
     else if (mod && (k === 'o' || k === 'arrowdown')) this.open();
     else if (mod && k === 'arrowup') { if (this.path && this.openDir.inPlace) this.openDir(dirname(this.path)); }
@@ -449,6 +465,7 @@ export class FolderView {
       e.preventDefault();
       clear();
       const dir = target(e)?.path ?? this.path;
+      if (tagOf(dir)) return toast('Open a folder first');
       if (dragging) return moveInto(dragging, dir);
       const files = await attempt(() => readDrop(e.dataTransfer));
       if (files) uploadAll(files, dir);
@@ -482,8 +499,10 @@ export function openFiles(start = '') {
   const count = h('span', {});
   const status = h('footer.status', {}, crumbs, count);
   const toggle = h('span', {});
+  const stars = h('div.side-tags', {}), tags = h('div.side-tags', {});
   const side = h('aside.places', {}, h('small', {}, 'Favourites'), PLACES.map(([p, label, ic]) =>
-    h('button', { type: 'button', 'data-place': p, onclick: () => go(p) }, icon(ic), label)),
+    h('button', { type: 'button', 'data-place': p, onclick: () => go(p) }, icon(ic), label)), stars, h('small.head', {}, 'Tags'), tags, h('span.space', {}),
+    h('button', { type: 'button', onclick: openDuplicates }, icon('documents'), 'Find duplicates'),
   h('button', { type: 'button', onclick: () => openTrash() }, icon('trash'), 'Trash'));
 
   const setLayout = (l) => {
@@ -496,9 +515,10 @@ export function openFiles(start = '') {
   const view = new FolderView({
     openDir: go,
     onUpdate: (v) => {
-      const parts = v.path ? v.path.split('/') : [];
+      const tag = tagOf(v.path);
+      const parts = tag ? [tagName(tag)] : v.path ? v.path.split('/') : [];
       crumbs.replaceChildren(h('button', { type: 'button', onclick: () => go('') }, 'Home'),
-        ...parts.flatMap((p, i) => [h('span', {}, '›'), h('button', { type: 'button', onclick: () => go(parts.slice(0, i + 1).join('/')) }, p)]));
+        ...parts.flatMap((p, i) => [h('span', {}, '›'), h('button', { type: 'button', onclick: () => !tag && go(parts.slice(0, i + 1).join('/')) }, p)]));
       crumbs.scrollLeft = crumbs.scrollWidth;
       back.disabled = at === 0;
       fwd.disabled = at === history.length - 1;
@@ -512,16 +532,30 @@ export function openFiles(start = '') {
     },
   });
   setLayout(localStorage.getItem('layout') ?? 'grid');
+  const drawTags = async () => {
+    tags.replaceChildren(...Object.keys(TAGS).map((t) => h('button', { type: 'button', 'data-place': tagPath(t), onclick: () => go(tagPath(t)), oncontextmenu: (e) => {
+      e.preventDefault();
+      menu(e.clientX, e.clientY, [{ label: 'Rename tag…', run: async () => {
+        const name = await promptBox({ title: `Name for the ${TAGS[t].toLowerCase()} tag`, value: tagName(t), button: 'Rename' });
+        if (name) { saveLook({ tagNames: { ...currentLook().tagNames, [t]: name } }); drawTags(); view.onUpdate(view); }
+      } }]);
+    } }, h('i.tag', { className: `tag t-${t}` }), tagName(t))));
+    const all = await api.get(`/api/labels?label=${STAR}`).catch(() => []);
+    stars.replaceChildren(...all.map((f) => h('button', { type: 'button', title: f.path, 'data-place': f.dir ? f.path : undefined, onclick: () => (f.dir ? go(f.path) : openFile(f)) }, h('span.star', {}, '★'), h('span.grow-name', {}, f.name))));
+    view.onUpdate(view);
+  };
+  window.addEventListener('files-changed', drawTags);
 
   const toolbar = h('div.toolbar', {}, back, fwd, heading,
     iconButton('newfolder', 'New folder', () => newFolder(view.path)),
     iconButton('upload', 'Upload files', () => pickFiles(view.path)), toggle);
   win = openWindow({
-    state: () => view.path, title: 'Home', app: 'files', width: 860, height: 540, onClose: () => view.destroy(),
+    state: () => view.path, title: 'Home', app: 'files', width: 860, height: 540, onClose: () => { window.removeEventListener('files-changed', drawTags); view.destroy(); },
     handle: toolbar, content: h('div.files-app', {}, side, toolbar, view.el, status),
   });
   view.path = start;
   view.load(start);
+  drawTags();
 }
 
 // ---------------------------------------------------------------- Trash

@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import { createWriteStream, createReadStream } from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { zipOf, unzipTo } from './archive.js';
 
 export class HttpError extends Error {
@@ -97,6 +97,7 @@ export async function openFiles(dataDir, store) {
     for (const id of store.dropPaths(from)) await fs.rm(path.join(versionDir, id), { force: true });
   }
 
+  let looking = null;
   async function sizeOf(abs) {
     const s = await fs.lstat(abs);
     if (!s.isDirectory()) return s.size;
@@ -127,14 +128,15 @@ export async function openFiles(dataDir, store) {
     /**
      * Save a request body to a file. It goes to a temporary file first, so a
      * dropped connection never leaves a half-written file behind.
+     * from: a finished file to move into place instead of a request body.
      * overwrite=false picks a free name; ifMtime refuses to clobber newer changes.
      */
-    async write(rel, stream, { overwrite = false, ifMtime = null, mtime = null, auto = false } = {}) {
+    async write(rel, stream, { overwrite = false, ifMtime = null, mtime = null, auto = false, from = null } = {}) {
       let abs = await resolve(rel, { followLast: false });
       if (abs === root) throw new HttpError(400, 'Invalid path');
-      const tmp = path.join(tmpDir, randomUUID());
+      const tmp = from ?? path.join(tmpDir, randomUUID());
       try {
-        await pipeline(stream, createWriteStream(tmp, { flags: 'wx' }));
+        if (!from) await pipeline(stream, createWriteStream(tmp, { flags: 'wx' }));
         await fs.mkdir(path.dirname(abs), { recursive: true });
         if (overwrite) {
           const old = await fs.stat(abs).catch(() => null);
@@ -165,7 +167,7 @@ export async function openFiles(dataDir, store) {
         if (mtime > 0 && mtime < Date.now()) await fs.utimes(tmp, new Date(), new Date(mtime));
         await fs.rename(tmp, abs);
       } catch (e) {
-        await fs.rm(tmp, { force: true });
+        if (!from) await fs.rm(tmp, { force: true });
         throw e;
       }
       return entry(abs);
@@ -250,6 +252,52 @@ export async function openFiles(dataDir, store) {
         const s = await fs.stat(path.join(versionDir, f)).catch(() => null);
         if (s && Date.now() - s.ctimeMs > 3600_000 && !store.getVersion(f)) await fs.rm(path.join(versionDir, f), { force: true });
       }
+    },
+
+    /** Groups of files with exactly the same contents, the biggest waste of space first. */
+    duplicates() {
+      // Looking twice at once would only be slower.
+      return (looking ??= (async () => {
+        const sizes = new Map();
+        const queue = [root];
+        while (queue.length) {
+          const dir = queue.pop();
+          for (const d of await fs.readdir(dir, { withFileTypes: true }).catch(() => [])) {
+            if (d.name.startsWith('.')) continue;
+            const abs = path.join(dir, d.name);
+            if (d.isDirectory()) queue.push(abs);
+            else if (d.isFile()) {
+              const s = await fs.stat(abs).catch(() => null);
+              if (s?.size) sizes.set(s.size, [...(sizes.get(s.size) ?? []), abs]);
+            }
+          }
+        }
+        const hash = async (abs, end) => {
+          const sum = createHash('sha256');
+          for await (const c of createReadStream(abs, { end })) sum.update(c);
+          return sum.digest('hex');
+        };
+        const split = async (list, end) => {
+          const by = new Map();
+          for (const abs of list) {
+            const k = await hash(abs, end).catch(() => null);
+            if (k) by.set(k, [...(by.get(k) ?? []), abs]);
+          }
+          return [...by.values()].filter((l) => l.length > 1);
+        };
+        const out = [];
+        for (const [size, list] of sizes) {
+          if (list.length < 2) continue;
+          // Most files differ early on, so few have to be read to the end.
+          for (const start of await split(list, 65_535)) {
+            for (const same of size > 65_536 ? await split(start, Infinity) : [start]) {
+              const files = (await Promise.all(same.map((a) => entry(a).catch(() => null)))).filter(Boolean).sort((a, b) => a.mtime - b.mtime);
+              if (files.length > 1) out.push({ size, files });
+            }
+          }
+        }
+        return out.sort((a, b) => b.size * (b.files.length - 1) - a.size * (a.files.length - 1)).slice(0, 500);
+      })().finally(() => { looking = null; }));
     },
 
     async search(query, limit = 50) {

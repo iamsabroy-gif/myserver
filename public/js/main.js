@@ -20,6 +20,7 @@ import { openCalculator, answer } from './calc.js';
 import { openClock } from './clock.js';
 import { openContacts } from './contacts.js';
 import { startWidgets } from './widgets.js';
+import { startShortcuts } from './shortcuts.js';
 import { copyText } from './share.js';
 import { openAssistant } from './assistant.js';
 import { openTerminal } from './terminal.js';
@@ -38,6 +39,7 @@ const APPS = [
   { id: 'clock', name: 'Clock', run: openClock },
   { id: 'calculator', name: 'Calculator', run: openCalculator },
   { id: 'assistant', name: 'Assistant', run: openAssistant },
+  { id: 'spreadsheet', name: 'Spreadsheet', run: () => import('./sheet.js').then((m) => m.openSheet()) },
   { id: 'editor', name: 'Text Editor', run: () => openEditor() },
   { id: 'terminal', name: 'Terminal', run: openTerminal },
   { id: 'store', name: 'App Store', run: openStore },
@@ -70,7 +72,9 @@ async function start() {
   for (const t of ['dragover', 'drop']) window.addEventListener(t, (e) => e.preventDefault());
 
   await attempt(loadApps);
-  startShell(allApps, spotlight());
+  const search = spotlight();
+  startShell(allApps, search);
+  startShortcuts({ search, apps: allApps });
   desktop.hidden = false;
   window.addEventListener('open-settings', (e) => openSettings(e.detail));
   startBackground();
@@ -144,9 +148,6 @@ function spotlight() {
   document.addEventListener('pointerdown', (e) => {
     if (!panel.hidden && !panel.contains(e.target) && !e.target.closest('.search-btn')) show(false);
   }, true);
-  window.addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && !document.querySelector('dialog[open]')) { e.preventDefault(); show(); }
-  });
   document.body.append(panel);
   return show;
 }

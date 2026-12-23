@@ -70,7 +70,7 @@ async function memory() {
   return { total, used: free ? total * (1 - free[1] / 100) : total - os.freemem() };
 }
 
-export function openSystem(dataDir, files, store) {
+export function openSystem(dataDir, files, store, uploads) {
   let awake = null;
   let lastCpu = null;
   let commit;
@@ -94,6 +94,7 @@ export function openSystem(dataDir, files, store) {
 
   const tidy = async () => {
     await emptyOldTrash().catch((e) => console.error('Emptying old Trash failed:', e.message));
+    await uploads?.tidy().catch((e) => console.error('Clearing old uploads failed:', e.message));
     await files.tidyVersions().catch((e) => console.error('Clearing old versions failed:', e.message));
   };
 

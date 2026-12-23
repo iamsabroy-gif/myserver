@@ -9,6 +9,22 @@ let z = 1;
 let active = null;
 export const windows = () => [...wins];
 export const activeWindow = () => active;
+// Desktops, counted from 0. Each window is on one of them.
+let space = 0;
+export const spaceCount = () => currentLook().spaces ?? 1;
+export const currentSpace = () => space;
+export function goSpace(n, focus = true) {
+  n = Math.max(0, Math.min(n, spaceCount() - 1));
+  if (n !== space) {
+    space = n;
+    sessionStorage.setItem('space', n);
+    for (const w of wins) w.el.hidden = w.minimised || w.space !== space;
+    active = null;
+  }
+  if (focus && !active) wins.filter((w) => w.space === space && !w.minimised).sort((p, r) => r.el.style.zIndex - p.el.style.zIndex)[0]?.focus();
+  wins.forEach((w) => w.paint());
+  changed();
+}
 const changed = () => window.dispatchEvent(new Event('windows-changed'));
 
 const small = () => matchMedia('(max-width: 700px)').matches;
@@ -47,11 +63,13 @@ export function openWindow({ title, app, pic = app, content, width = 760, height
   };
   rect.x = Math.max(0, Math.min((a.w - rect.w) / 2 + n * 28 - 60, a.w - rect.w));
   rect.y = Math.max(0, Math.min((a.h - rect.h) / 2 + n * 28 - 60, a.h - rect.h));
+  let on = space;
   let mode = null; // null | 'max' | 'left' | 'right'
   if (placed) {
     // The screen may be smaller than last time.
     Object.assign(rect, placed.rect, { w: Math.min(placed.rect.w, a.w), h: Math.min(placed.rect.h, a.h) });
     mode = placed.mode;
+    on = Math.min(placed.space ?? 0, spaceCount() - 1);
     placed = null;
   }
 
@@ -84,8 +102,8 @@ export function openWindow({ title, app, pic = app, content, width = 760, height
   };
 
   const win = {
-    el, app, pic, title, state, minimised: false,
-    geometry: () => ({ rect, mode, z: Number(el.style.zIndex), minimised: win.minimised }),
+    el, app, pic, title, state, minimised: false, space: on,
+    geometry: () => ({ rect, mode, z: Number(el.style.zIndex), minimised: win.minimised, space: win.space }),
     place() {
       const { w, h: ah } = area();
       rect.x = Math.max(80 - rect.w, Math.min(rect.x, w - 80));
@@ -100,7 +118,16 @@ export function openWindow({ title, app, pic = app, content, width = 760, height
       el.setAttribute('aria-label', t);
       changed();
     },
+    /** Put the window on another desktop. */
+    send(n) {
+      win.space = n;
+      if (n === space) return win.focus();
+      el.hidden = true;
+      win.blur();
+      moved();
+    },
     focus() {
+      if (win.space !== space) goSpace(win.space, false);
       const wasMinimised = win.minimised;
       win.minimised = el.hidden = false;
       motion?.cancel();
@@ -126,7 +153,7 @@ export function openWindow({ title, app, pic = app, content, width = 760, height
     },
     blur() {
       active = null;
-      const next = wins.filter((x) => x !== win && !x.minimised).sort((p, r) => r.el.style.zIndex - p.el.style.zIndex)[0];
+      const next = wins.filter((x) => x !== win && !x.minimised && x.space === space).sort((p, r) => r.el.style.zIndex - p.el.style.zIndex)[0];
       if (next) next.focus();
       else wins.forEach((x) => x.paint());
       changed();
@@ -196,6 +223,11 @@ export function openWindow({ title, app, pic = app, content, width = 760, height
   return win;
 }
 
+// A desktop was removed, here or on another device.
+window.addEventListener('look-changed', () => {
+  for (const w of wins) w.space = Math.min(w.space, spaceCount() - 1);
+  if (space >= spaceCount()) goSpace(spaceCount() - 1);
+});
 for (const e of ['resize', 'look-changed']) window.addEventListener(e, () => wins.forEach((w) => w.place()));
 // Clicking inside an embedded PDF doesn't reach us as a click, only as lost focus.
 window.addEventListener('blur', () => setTimeout(() => {

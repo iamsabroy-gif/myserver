@@ -100,6 +100,55 @@ export function upload(path, file, onProgress, signal) {
   });
 }
 
+const PIECE = 8e6;
+/** Upload a big file in pieces, carrying on after the connection drops. */
+export async function uploadBig(path, file, onProgress, signal, onWaiting = () => {}) {
+  const wait = (ms) => new Promise((resolve) => { const t = setTimeout(done, ms); signal.addEventListener('abort', done); function done() { clearTimeout(t); signal.removeEventListener('abort', done); resolve(); } });
+  const send = (id, at) => new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    const stop = () => x.abort();
+    const end = (fn, v) => { signal.removeEventListener('abort', stop); fn(v); };
+    x.open('PUT', `/api/upload?id=${id}&at=${at}`);
+    x.setRequestHeader('x-myserver', '1');
+    x.timeout = 300_000;
+    x.upload.onprogress = (e) => onProgress(at + e.loaded);
+    x.onload = () => {
+      let r = {};
+      try { r = JSON.parse(x.responseText); } catch { /* not ours */ }
+      x.status < 300 ? end(resolve, r) : end(reject, Object.assign(new Error(r.error ?? 'Upload failed'), { status: x.status }));
+    };
+    x.onerror = x.ontimeout = x.onabort = () => end(reject, new Error('The connection was lost'));
+    signal.addEventListener('abort', stop);
+    x.send(file.slice(at, at + PIECE));
+  });
+  let id, failed = 0;
+  for (;;) {
+    try {
+      const s = await api.post('/api/upload', { path, size: file.size, mtime: file.lastModified || 0 });
+      id = s.id;
+      for (let at = s.have; ;) {
+        onProgress(at);
+        const r = await send(id, at);
+        failed = 0;
+        onWaiting(false);
+        if (r.made) return r.made;
+        at = r.have;
+      }
+    } catch (e) {
+      if (signal.aborted) {
+        if (id) api.post('/api/upload/cancel', { id }).catch(() => {});
+        throw e;
+      }
+      // Lost connections and a restarting server are worth waiting for; a full disk isn't.
+      if ((e.status && ![401, 409, 410, 502, 503, 504].includes(e.status)) || ++failed > 60) throw e;
+      if (e.status === 401) window.dispatchEvent(new Event('signed-out'));
+      onWaiting(true);
+      await wait(Math.min(1000 * 2 ** failed, 15_000));
+      if (signal.aborted) throw e;
+    }
+  }
+}
+
 /** Tell every open folder view to refresh. */
 export const filesChanged = () => window.dispatchEvent(new Event('files-changed'));
 

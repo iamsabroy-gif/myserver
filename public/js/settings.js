@@ -3,11 +3,11 @@
 // Settings kept on the server (currentLook/saveLook), by pane:
 //   account     name, avatar, serverName
 //   appearance  theme, accent, wallpaper, image, imageFit
-//   dock        widgets, dock, dockSize, dockGrow, dockHide, dockNoDots, emptyDesktop, hideDots
+//   dock        widgets, dock, dockSize, dockGrow, dockHide, dockNoDots, emptyDesktop, hideDots, spaces, tagNames
 //   display     night, nightFrom, nightTo, warmth      access  calm, opaque, contrast
 //   notices     quiet, quietAuto, quietFrom, quietTo, muted, remindEvents, remindTasks, remindBefore, remindAt
 //   sound       sound, alertVolume                     lock    lockAfter, lockMessage, saver, saverAfter
-//   power       serverAwake, hideBattery               input   oneClick, titleClick, spelling
+//   power       serverAwake, hideBattery               input   oneClick, titleClick, spelling, shortcuts
 //   region      locale, clock24, clockSeconds, clockNoDate, weekStart
 //   startup     startup, reopen                                storage trashDays
 // Settings kept in the browser are listed in prefs.js.
@@ -28,6 +28,8 @@ import { drawQr } from './qr.js';
 import { pushing, pushProblem, turnOnPush, turnOffPush, testPush, deviceName } from './push.js';
 import { WIDGETS, widgetsOn, toggleWidget } from './widgets.js';
 import { describe } from './share.js';
+import { ACTIONS, actions, keysFor, setKeys, keysOf, usable, taken, showKeys } from './shortcuts.js';
+import { openDuplicates } from './duplicates.js';
 
 // ---- building blocks. Controls register here to be repainted when anything changes.
 let live = [];
@@ -65,6 +67,28 @@ const mine = (key) => () => deviceLook()[key];
 const setMine = (key) => (v) => saveDevice({ [key]: v });
 const only = (el, when) => bind(el, () => { el.hidden = !when(); });
 const fact = (label, value) => row(label, null, h('span.fact', {}, value || '–'));
+/** A row to see and change one keyboard shortcut. */
+function shortcut(a) {
+  const b = h('button', { type: 'button', 'aria-label': `Change shortcut: ${a.name}` });
+  const clear = button('Clear', () => setKeys(a, ''));
+  const paint = () => { if (!b.classList.contains('recording-keys')) b.textContent = showKeys(keysFor(a)); clear.hidden = !keysFor(a); };
+  const stop = () => { b.classList.remove('recording-keys'); b.removeEventListener('keydown', press, true); b.removeEventListener('blur', stop); paint(); };
+  const press = (e) => {
+    if (e.key === 'Tab') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Escape') return stop();
+    const keys = keysOf(e);
+    if (!keys) return;
+    if (!usable(keys)) return toast('Use Ctrl, Alt, Option or ⌘ together with another key', { error: true });
+    const other = taken(keys, a);
+    if (other) return toast(`That’s already used for “${other.name}”`, { error: true });
+    setKeys(a, keys);
+    stop();
+  };
+  b.onclick = () => { b.classList.add('recording-keys'); b.textContent = 'Press the keys…'; b.addEventListener('keydown', press, true); b.addEventListener('blur', stop); b.focus(); };
+  return row(a.name, null, bind(clear, paint), b);
+}
 /** A group filled in once the server answers. */
 function later(load, build) {
   const el = h('div', {}, h('p.note', {}, 'Loading…'));
@@ -271,16 +295,19 @@ function power() {
 }
 
 const apple = /Mac|iPhone|iPad/.test(navigator.platform);
-const cmd = apple ? '⌘' : 'Ctrl', alt = apple ? '⌥' : 'Alt';
+const cmd = apple ? '⌘' : 'Ctrl';
 const KEYS = [
-  ['Search apps, files and settings', [cmd, 'K']], ['Lock the screen', [apple ? '⌃' : 'Ctrl', alt, 'L']], ['Open what’s selected', ['Enter']], ['Quick Look', ['Space']], ['Rename', ['F2']], ['Copy, cut, paste', [cmd, 'C / X / V']],
+  ['Open what’s selected', ['Enter']], ['Quick Look', ['Space']], ['Rename', ['F2']], ['Copy, cut, paste', [cmd, 'C / X / V']],
   ['Select everything', [cmd, 'A']], ['Move to Trash', [apple ? '⌫' : 'Delete']], ['Save in Text Editor and Notes', [cmd, 'S']], ['Bold, italic in Notes', [cmd, 'B / I']], ['Next or previous picture', ['← →']],
 ];
 const input = () => [
   group('Mouse and trackpad', choose('Open files and folders with', null, [[false, 'Double-click'], [true, 'Single click']], look('oneClick', false), set('oneClick')),
     choose('Double-click a window’s title bar to', null, [['zoom', 'Zoom'], ['minimise', 'Minimise'], ['none', 'Do nothing']], look('titleClick', 'zoom'), set('titleClick'))),
   group('Typing', toggle('Check spelling', 'In notes and text files opened from now on. Uses your browser’s dictionary', look('spelling', true), set('spelling'))),
-  group('Keyboard shortcuts', ...KEYS.map(([what, keys]) => row(what, null, keys.map((k) => h('kbd', {}, k))))),
+  group('Shortcuts you can change', ...ACTIONS.map(shortcut)),
+  h('details', {}, h('summary', {}, 'Shortcuts for opening apps'), group(null, ...actions().filter((a) => a.id.startsWith('app:')).map(shortcut))),
+  group('Other shortcuts', ...KEYS.map(([what, keys]) => row(what, null, keys.map((k) => h('kbd', {}, k))))),
+  note('Your browser and computer keep some keys for themselves, such as ⌘W and ⌘Tab. Those can’t be used here.'),
   note('Pointer speed, scroll direction and keyboard layout come from the computer you’re sitting at.'),
 ];
 
@@ -366,7 +393,7 @@ function storage() {
     ].filter(Boolean);
   }));
   draw();
-  return [box, group('Trash', choose('Delete for good after', 'Counted from when you moved it to the Trash. Can’t be undone', [[0, 'Never, I’ll empty it myself'], [7, '7 days'], [30, '30 days'], [90, '90 days']], look('trashDays', 0), async (days) => {
+  return [box, group('Tidy up', row('Duplicate files', 'Find files that are exactly the same', button('Find…', openDuplicates))), group('Trash', choose('Delete for good after', 'Counted from when you moved it to the Trash. Can’t be undone', [[0, 'Never, I’ll empty it myself'], [7, '7 days'], [30, '30 days'], [90, '90 days']], look('trashDays', 0), async (days) => {
     if (days && !(await confirmBox({ title: `Delete things that have been in the Trash for ${days} days?`, text: 'Anything already older than that is deleted now, for good.', buttons: [{ label: 'Turn on', value: true, danger: true }] }))) return refresh();
     saveLook({ trashDays: days });
   }))];

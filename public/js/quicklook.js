@@ -64,7 +64,15 @@ async function fill(stage, item) {
     const inside = await api.list(item.path).catch(() => null);
     return plain(inside ? (inside.length === 1 ? '1 item' : `${inside.length} items`) : 'Couldn’t read this folder');
   }
-  if (kind === 'text' && item.size) {
+  if (kind === 'word' && item.size < 20e6) {
+    plain();
+    const doc = await import('./docx.js').then(async (m) => m.readDocx(await (await fetch(src)).arrayBuffer())).catch(() => null);
+    if (!doc) return;
+    if (!mine()) return doc.free();
+    now.release = doc.free;
+    return stage.replaceChildren(h('article.prose.look-page', { tabIndex: 0 }, doc.nodes));
+  }
+  if ((kind === 'text' || /\.[ct]sv$/i.test(item.name)) && item.size) {
     const r = await fetch(src, { headers: { Range: `bytes=0-${PEEK - 1}` } }).catch(() => null);
     if (!r?.ok) return plain();
     const text = new TextDecoder().decode(await r.arrayBuffer());

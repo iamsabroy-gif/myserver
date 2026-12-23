@@ -11,6 +11,8 @@ import { createApp } from '../server/app.js';
 import { parsePmset } from '../server/system.js';
 import { totp, base32 } from '../server/twofactor.js';
 import { encrypt } from '../server/push.js';
+import http from 'node:http';
+import { exif } from '../server/media.js';
 import { excerpt } from '../server/search.js';
 import { pdfText } from '../server/pdftext.js';
 import { zoneNamed, ringing } from '../public/js/when.js';
@@ -270,7 +272,7 @@ test('photo dates and song tags are read, and previews are kept', async () => {
 
   const photos = await (await call('GET', '/api/media?kind=image')).json();
   assert.equal(photos.find((p) => p.name === 'p.jpg').taken, new Date(2019, 6, 4, 10, 30).getTime());
-  assert.equal(photos.find((p) => p.name === 'broken.jpg').taken, null);
+  assert.equal(photos.find((p) => p.name === 'broken.jpg').taken, undefined);
   const song = (await (await call('GET', '/api/media?kind=audio')).json()).find((s) => s.name === 's.mp3');
   assert.equal(song.title, 'Blue');
   assert.equal(song.artist, 'Somebody');
@@ -680,6 +682,82 @@ test('excerpts show where the words are', () => {
   const start = Date.now();
   excerpt('spam '.repeat(400_000), ['spam', 'sp']);
   assert.ok(Date.now() - start < 1500);
+});
+
+test('tags follow a file and are forgotten with it', async () => {
+  await call('PUT', '/api/write?path=Documents/tagged.txt', 'x');
+  assert.equal((await call('POST', '/api/labels', { paths: ['Documents/tagged.txt'], label: 'red', on: true })).status, 200);
+  assert.equal((await call('POST', '/api/labels', { paths: ['Documents/tagged.txt'], label: 'nope', on: true })).status, 400);
+  await call('POST', '/api/move', { from: 'Documents/tagged.txt', to: 'Documents/t2.txt' });
+  const red = async () => (await (await call('GET', '/api/labels?label=red')).json()).map((f) => f.path);
+  assert.deepEqual(await red(), ['Documents/t2.txt']);
+  const listed = (await (await call('GET', '/api/list?path=Documents')).json()).find((f) => f.name === 't2.txt');
+  assert.deepEqual(listed.labels, ['red']);
+  await call('POST', '/api/trash', { paths: ['Documents/t2.txt'] });
+  assert.deepEqual(await red(), []);
+  const t = (await (await call('GET', '/api/trash')).json()).find((x) => x.path === 'Documents/t2.txt');
+  await call('POST', '/api/trash/restore', { ids: [t.id] });
+  assert.deepEqual(await red(), ['Documents/t2.txt']);
+  await call('POST', '/api/labels', { paths: ['Documents/t2.txt'], label: 'red', on: false });
+  assert.deepEqual(await red(), []);
+});
+
+test('duplicates are found by content, not by name or size', async () => {
+  const big = 'a'.repeat(70_000);
+  for (const [n, body] of [['d1.bin', `${big}1`], ['d2.bin', `${big}1`], ['d3.bin', `${big}2`]]) await call('PUT', `/api/write?path=Dup/${n}`, body);
+  const groups = await (await call('GET', '/api/duplicates')).json();
+  const mine = groups.filter((g) => g.files.some((f) => f.path.startsWith('Dup/')));
+  assert.equal(mine.length, 1);
+  assert.deepEqual(mine[0].files.map((f) => f.name).sort(), ['d1.bin', 'd2.bin']);
+});
+
+test('a big upload carries on where it stopped', async () => {
+  const start = async (more) => (await call('POST', '/api/upload', { path: 'Big/movie.bin', size: 10, mtime: 1e12, ...more })).json();
+  const { id, have } = await start();
+  assert.equal(have, 0);
+  const put = (at, body) => call('PUT', `/api/upload?id=${id}&at=${at}`, body);
+  assert.equal((await (await put(0, 'hello')).json()).have, 5);
+  assert.equal((await put(0, 'hello')).status, 409);
+  assert.equal((await start()).have, 5);
+  const last = await (await put(5, 'world')).json();
+  assert.equal(last.made.path, 'Big/movie.bin');
+  assert.equal(last.made.mtime, 1e12);
+  assert.equal(await (await call('GET', '/api/raw?path=Big/movie.bin')).text(), 'helloworld');
+  assert.equal((await put(10, 'x')).status, 410);
+  const b = await start();
+  assert.equal(b.have, 0);
+  assert.equal((await call('PUT', `/api/upload?id=${b.id}&at=0`, 'far too long for this')).status, 400);
+  assert.equal((await call('POST', '/api/upload', { path: '../x', size: 3 })).status >= 400, true);
+});
+
+test('photos say where they were taken', () => {
+  // A TIFF block with one GPS table: 22° 34' 12" N, 88° 21' 36" E
+  const t = Buffer.alloc(140);
+  t.write('MM\0*', 0, 'latin1'); t.writeUInt32BE(8, 4);
+  t.writeUInt16BE(1, 8); t.writeUInt16BE(0x8825, 10); t.writeUInt16BE(4, 12); t.writeUInt32BE(1, 14); t.writeUInt32BE(26, 18);
+  t.writeUInt16BE(4, 26);
+  const put = (i, tag, type, n, v) => { const o = 28 + i * 12; t.writeUInt16BE(tag, o); t.writeUInt16BE(type, o + 2); t.writeUInt32BE(n, o + 4); typeof v === 'string' ? t.write(v, o + 8, 'latin1') : t.writeUInt32BE(v, o + 8); };
+  put(0, 1, 2, 2, 'N\0'); put(1, 2, 5, 3, 90); put(2, 3, 2, 2, 'E\0'); put(3, 4, 5, 3, 114);
+  [22, 34, 12, 88, 21, 36].forEach((n, i) => { t.writeUInt32BE(n, 90 + i * 8 - (i > 2 ? 0 : 0)); t.writeUInt32BE(1, 94 + i * 8); });
+  const app1 = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0, t.length + 8]), Buffer.from('Exif\0\0', 'latin1'), t]);
+  assert.deepEqual(exif(app1), { lat: 22.57, lon: 88.36 });
+  const heic = Buffer.concat([Buffer.from('\0\0\0\x18ftypheic', 'latin1'), Buffer.alloc(50), Buffer.from('Exif\0\0', 'latin1'), t]);
+  assert.deepEqual(exif(heic), { lat: 22.57, lon: 88.36 });
+  assert.deepEqual(exif(Buffer.from('not a photo')), {});
+});
+
+test('feeds are fetched and decoded', async () => {
+  const s = http.createServer((req, res) => {
+    if (req.url === '/bad') return res.writeHead(500).end();
+    res.setHeader('content-type', 'application/xml');
+    res.end(Buffer.from('<?xml version="1.0" encoding="iso-8859-1"?><rss>caf\u00e9</rss>', 'latin1'));
+  });
+  await new Promise((r) => s.listen(0, '127.0.0.1', r));
+  const at = `http://127.0.0.1:${s.address().port}`;
+  assert.match((await (await call('POST', '/api/feed', { url: `${at}/x` })).json()).text, /café/);
+  assert.equal((await call('POST', '/api/feed', { url: `${at}/bad` })).status, 502);
+  assert.equal((await call('POST', '/api/feed', { url: 'file:///etc/passwd' })).status, 400);
+  s.close();
 });
 
 test('push messages are encrypted as RFC 8291 says', () => {

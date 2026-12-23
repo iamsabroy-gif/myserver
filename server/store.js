@@ -34,6 +34,7 @@ export function openStore(file) {
     CREATE TABLE IF NOT EXISTS media (path TEXT PRIMARY KEY, sig TEXT NOT NULL, info TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS versions (id TEXT PRIMARY KEY, path TEXT NOT NULL, size INTEGER NOT NULL, mtime REAL NOT NULL, saved INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS versions_path ON versions (path, saved);
+    CREATE TABLE IF NOT EXISTS labels (path TEXT NOT NULL, label TEXT NOT NULL, PRIMARY KEY (path, label));
     CREATE TABLE IF NOT EXISTS shares (
       token TEXT PRIMARY KEY, path TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL,
       password TEXT NOT NULL, opened INTEGER NOT NULL DEFAULT 0
@@ -85,7 +86,12 @@ export function openStore(file) {
     delShare: db.prepare('DELETE FROM shares WHERE token = ?'),
     countShare: db.prepare('UPDATE shares SET opened = opened + 1 WHERE token = ?'),
     dropShares: db.prepare(`DELETE FROM shares WHERE ${BELOW}`),
-    moves: ['versions', 'shares'].map((t) => db.prepare(`UPDATE ${t} SET path = :to || substr(path, length(:from) + 1) WHERE ${BELOW}`)),
+    addLabel: db.prepare('INSERT OR IGNORE INTO labels VALUES (?, ?)'),
+    delLabel: db.prepare('DELETE FROM labels WHERE path = ? AND label = ?'),
+    labels: db.prepare("SELECT path, label FROM labels WHERE path NOT LIKE '/%' ORDER BY rowid"),
+    labelsOf: db.prepare('SELECT label FROM labels WHERE path = ? ORDER BY rowid'),
+    dropLabels: db.prepare(`DELETE FROM labels WHERE ${BELOW}`),
+    moves: ['versions', 'shares', 'labels'].map((t) => db.prepare(`UPDATE OR REPLACE ${t} SET path = :to || substr(path, length(:from) + 1) WHERE ${BELOW}`)),
   });
   const get = (key) => q.get.get(key)?.value ?? null;
   const set = (key, value) => q.set.run(key, value);
@@ -156,8 +162,12 @@ export function openStore(file) {
       const ids = q.versionsBelow.all({ from }).map((v) => v.id);
       ids.forEach((id) => q.delVersion.run(id));
       q.dropShares.run({ from });
+      q.dropLabels.run({ from });
       return ids;
     },
+    setLabel: (path, label, on) => (on ? q.addLabel : q.delLabel).run(path, label),
+    labels: () => q.labels.all(),
+    labelsOf: (path) => q.labelsOf.all(path).map((l) => l.label),
     addVersion: (v) => q.addVersion.run(v.id, v.path, v.size, v.mtime, v.saved),
     listVersions: (path) => q.versions.all(path),
     allVersions: () => q.allVersions.all(),
