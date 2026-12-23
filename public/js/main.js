@@ -25,8 +25,14 @@ import { copyText } from './share.js';
 import { openAssistant } from './assistant.js';
 import { openTerminal } from './terminal.js';
 import { restoreWindows } from './reopen.js';
+import { openNews } from './news.js';
+import { openHabits } from './habits.js';
+import { openRecipes } from './recipes.js';
+import { openBudget } from './budget.js';
+import { openRecorder } from './recorder.js';
 import { openStore, installedApps, loadApps } from './store.js';
 
+// 'run' shows the app, and run(true) opens another window of it, unless there's only ever 'one'.
 const APPS = [
   { id: 'files', name: 'Files', run: () => openFiles() },
   { id: 'notes', name: 'Notes', run: openNotes },
@@ -38,15 +44,20 @@ const APPS = [
   { id: 'contacts', name: 'Contacts', run: openContacts },
   { id: 'clock', name: 'Clock', run: openClock },
   { id: 'calculator', name: 'Calculator', run: openCalculator },
+  { id: 'news', name: 'News', run: openNews },
+  { id: 'habits', name: 'Habits', run: openHabits },
+  { id: 'recipes', name: 'Recipes', run: openRecipes },
+  { id: 'budget', name: 'Budget', run: openBudget },
+  { id: 'recorder', name: 'Voice Recorder', run: openRecorder },
   { id: 'assistant', name: 'Assistant', run: openAssistant },
   { id: 'spreadsheet', name: 'Spreadsheet', run: () => import('./sheet.js').then((m) => m.openSheet()) },
   { id: 'editor', name: 'Text Editor', run: () => openEditor() },
   { id: 'terminal', name: 'Terminal', run: openTerminal },
-  { id: 'store', name: 'App Store', run: openStore },
-  { id: 'settings', name: 'Settings', run: () => openSettings() },
+  { id: 'store', name: 'App Store', run: openStore, one: true },
+  { id: 'settings', name: 'Settings', run: () => openSettings(), one: true },
   // Listed in the Dock only while a file is open in it.
   { id: 'viewer', name: 'Viewer', hidden: true },
-  { id: 'trash', name: 'Trash', run: openTrash },
+  { id: 'trash', name: 'Trash', run: openTrash, one: true },
 ];
 /** Built-in apps followed by the ones you installed. */
 const allApps = () => [...APPS, ...installedApps()];

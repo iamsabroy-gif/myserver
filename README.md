@@ -2,9 +2,10 @@
 
 A personal desktop in the browser, running on your own server. It's built for one person.
 
-It comes with Files, Notes, Photos, Music, Calendar, Tasks, Bookmarks, a text editor, viewers
-for images, video, audio and PDFs, an AI assistant and a terminal. You can install more apps
-from the App Store window, or [write your own](docs/APPS.md).
+It comes with Files, Notes, Photos, Music, Calendar, Tasks, Contacts, Bookmarks, Clock, Calculator, News, Habits,
+Recipes, Budget, Voice Recorder, a spreadsheet, a text editor, viewers for images, video, audio, PDFs and Word files,
+an AI assistant and a terminal. You can install more apps from the App Store window, or
+[write your own](docs/APPS.md).
 
 ## Start it
 
@@ -46,7 +47,8 @@ field, or press ⌘K / Ctrl+K anywhere.
   cover calendar and task reminders, alarms and timers. This needs HTTPS (or the server's own browser), and on
   iPhone and iPad the desktop has to be on the Home Screen. The server must be running and online. Messages go
   through your browser maker's service, encrypted so that it can't read them.
-- **Widgets** for the calendar, tasks and server status sit on the desktop. Choose them in Desktop & Dock.
+- **Widgets** sit on the desktop: calendar, tasks and server status at first, and also a clock, habits, budget, news
+  and a photo of the day. Choose them in Desktop & Dock.
 - **Locking** (Control + Alt/Option + L, or after a time you choose) ends the session on the server but leaves
   your windows and terminals open. You need your password to continue.
 - **Two-factor sign-in** (Account) also asks for a code from an authenticator app. Unlocking a device you're
@@ -54,6 +56,19 @@ field, or press ⌘K / Ctrl+K anywhere.
 - **Reopening windows:** each device remembers its open windows. Text you haven't saved isn't kept.
 - **Software Update** fetches new versions with git and restarts the server. With Docker, run `git pull` and
   `docker compose up -d --build` yourself.
+
+## Several windows
+
+Every app can be open more than once, except Settings, App Store and Trash.
+
+- **Open another window:** Control + Alt/Option + N, File → New Window, or right-click the app in the Dock. In Files, right-click
+  a folder and choose Open in new window.
+- **Go to another window:** Control + ` goes to the next one, with Shift to the one before. Clicking an app in the Dock
+  again goes round its windows, and right-clicking lists them.
+- **See them all:** Control + Alt/Option + ↑, or the windows button in the menu bar.
+
+Change the shortcuts in Settings → Keyboard & Mouse. They don't work while you're typing inside a PDF, the terminal or an
+installed app, because those keep the keyboard to themselves.
 
 ## Finding, sharing and undoing
 
@@ -66,6 +81,18 @@ field, or press ⌘K / Ctrl+K anywhere.
 - **Earlier versions:** each time a file is replaced, the old one is kept: up to 50 per file, for 90 days, for files
   up to 100 MB. While you type in Notes, one is kept every ten minutes. Right-click a file and choose Earlier
   versions, or use the clock button in Notes and Text Editor. Changes made outside the desktop aren't recorded.
+
+## Documents and media
+
+- **PDFs:** Sign and mark up draws, highlights, writes and signs on a PDF. Saving replaces the file and keeps the one
+  before as an earlier version. A signature here is a drawing, not a digital certificate. PDFs with a password can't be changed.
+- **Spreadsheets:** opens and saves .xlsx, .csv and .tsv. Charts, images, macros and pivot tables in a file from Excel
+  aren't shown, and are lost if you save over it. Word files can be read, not changed.
+- **Places in Photos** shows where photos were taken. The map is part of the server and has countries only. The
+  Street map button opens openstreetmap.org, which then sees that place.
+- **Subtitles:** a .srt or .vtt file with the same name next to a video is used by itself.
+- **Voice Recorder** needs HTTPS or the server's own browser, as browsers don't allow the microphone otherwise.
+- **News** and recipes from web pages are fetched by your server, so those sites see its address.
 
 ## Assistant
 
@@ -127,9 +154,10 @@ Everything is in `./data`:
 - `data/apps`: installed apps
 - `data/backups`: automatic backups, unless you choose another folder
 - `data/thumbs`: photo previews, safe to delete
+- `data/uploads`: uploads that were interrupted, so they can continue
 - `data/index.db`: the words in your files, for search. Safe to delete while the server is off
 - `data/myserver.db`: password hash, two-factor secret, sessions, settings, the Trash index, your calendar, tasks,
-  contacts, alarms and bookmarks, shared links, app data and your AI key. Keep copies of it private.
+  contacts, alarms, bookmarks, news sites, habits, recipes, budget, saved signature and tags, shared links, app data and your AI key. Keep copies of it private.
 
 Notes are ordinary Markdown files in `data/files/Notes`.
 
@@ -139,7 +167,7 @@ it. If the drive is missing, the backup is skipped and you get a notification. W
 and enter `/backups` as the folder. Only files named `myserver-auto-….tar` are ever deleted.
 
 You can also download a backup there. Each is one `.tar` file with everything except your AI key, shared links,
-signed-in devices and their notifications. Two-factor sign-in stays on after restoring. To restore one, stop the server, rename `data` to `data-old`, unpack the file in this
+unfinished uploads, signed-in devices and their notifications. Two-factor sign-in stays on after restoring. To restore one, stop the server, rename `data` to `data-old`, unpack the file in this
 folder with `tar -xf`, and start the server again.
 
 ## Forgot your password?
@@ -152,8 +180,10 @@ docker compose exec myserver npm run -s reset-password
 
 ## How it's built
 
-There are no npm packages to install and no build step. The terminal display is a copy of
-[xterm.js](https://xtermjs.org) in `public/vendor`. The server is plain Node.js, the browser side is plain JavaScript.
+There are no npm packages to install and no build step. `public/vendor` holds copies of
+[xterm.js](https://xtermjs.org) for the terminal, [PDF.js](https://mozilla.github.io/pdf.js/) and
+[pdf-lib](https://pdf-lib.js.org) for marking up PDFs, and the map from [world-atlas](https://github.com/topojson/world-atlas),
+each with its license. The server is plain Node.js, the browser side is plain JavaScript.
 
 - `server/files.js`: all file access, including the checks that keep it inside `data/files`
 - `server/store.js`: SQLite storage
@@ -166,13 +196,18 @@ There are no npm packages to install and no build step. The terminal display is 
 - `server/apps.js`, `server/zip.js`: installing and serving third-party apps
 - `server/media.js`, `server/ai.js`, `server/terminal.js`: what Photos, Music, Assistant and Terminal need
 - `public/js/thirdparty.js`: runs third-party apps and enforces their permissions
-- `public/js/wm.js`: windows
+- `server/uploads.js`, `server/feeds.js`: uploads that can continue, and fetching pages for News and Recipes
+- `public/js/wm.js`, `public/js/overview.js`: windows, and moving between them
+- `public/js/sheet.js`, `public/js/formula.js`, `public/js/sheetfile.js`: the spreadsheet, its formulas and its files
+- `public/js/docx.js`, `public/js/pdfmark.js`: reading Word files, marking up PDFs
+- `public/js/map.js`, `public/js/subtitles.js`: the photo map and subtitles
 - `public/js/reopen.js`: brings windows back after a reload. A window takes part through `state` in `openWindow`
 - `public/js/shell.js`: menu bar and Dock
 - `public/js/files.js`: file manager and Trash
 - `public/js/apps.js`: editor and viewers
 
-To add a built-in app, write a function that calls `openWindow({ title, app, content })`, list it in
+To add a built-in app, wrap a function that calls `openWindow({ title, app, content })` in `appWindow('id', …)`, so that it
+can be open more than once, list it in
 `APPS` in `public/js/main.js`, and draw an icon with the same id in `PICTURES` in `public/js/ui.js`.
 
 Run the server tests with `npm test`.

@@ -2,7 +2,7 @@
 // in the browser, so every write or deletion stops to ask you first.
 import { api, filesChanged, formatDate, formatSize } from './api.js';
 import { h, icon, iconButton, attempt, confirmBox, dialog, toast } from './ui.js';
-import { openWindow } from './wm.js';
+import { openWindow, appWindow } from './wm.js';
 import { markdown } from './markdown.js';
 
 const MAX_READ = 400_000; // characters
@@ -115,15 +115,15 @@ async function reply(messages, signal, onText) {
   return { content: content.filter((b, i) => i >= cut || b.type === 'text' || b.type === 'fallback'), stop, broken };
 }
 
-// Kept while the page is open, so closing the window doesn't lose the chat.
-// Only ever added to: Claude rejects a conversation whose earlier turns were edited.
-let messages = [];
-let log = h('div.chat', { role: 'log' });
-let running = null;
+// The chat of the window closed last, so closing one by mistake doesn't lose it.
+let kept = null;
 
-let win = null;
-export async function openAssistant() {
-  if (win) return win.focus();
+export const openAssistant = appWindow('assistant', async () => {
+  let win;
+  // Only ever added to: Claude rejects a conversation whose earlier turns were edited.
+  let { messages, log } = kept ?? { messages: [], log: h('div.chat', { role: 'log' }) };
+  kept = null;
+  let running = null;
   const input = h('textarea', { rows: 1, placeholder: 'Ask about your files, or anything else', 'aria-label': 'Message', 'data-autofocus': '' });
   const send = h('button.send', { type: 'button', onclick: () => (running ? running.abort() : ask()) });
   const holder = h('div.chat-holder', {}, log);
@@ -250,7 +250,7 @@ export async function openAssistant() {
   });
   if (!log.children.length) intro();
   paint();
-  win = openWindow({ title: 'Assistant', app: 'assistant', width: 620, height: 640, content: body, onClose: () => { win = null; running?.abort(); } });
+  win = openWindow({ title: 'Assistant', app: 'assistant', width: 620, height: 640, content: body, onClose: () => { running?.abort(); if (messages.length) kept = { messages, log }; } });
   follow();
   showSetup(false);
-}
+});

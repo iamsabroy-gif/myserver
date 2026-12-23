@@ -2,7 +2,7 @@
 // server; notify.js rings them here and the server on your other devices.
 import { Doc } from './api.js';
 import { h, iconButton, attempt, dialog } from './ui.js';
-import { openWindow } from './wm.js';
+import { openWindow, appWindow } from './wm.js';
 import { dateText, firstDay, here } from './dates.js';
 import { addDays, zoneNamed } from './when.js';
 import { currentLook } from './wallpaper.js';
@@ -65,10 +65,10 @@ async function addZone() {
 }
 
 const TABS = [['world', 'World'], ['alarms', 'Alarms'], ['timers', 'Timers'], ['stopwatch', 'Stopwatch']];
-let win = null;
-let tab = 'world';
-export function openClock() {
-  if (win) return win.focus();
+let lastTab = 'world';
+export const openClock = appWindow('clock', () => {
+  let win;
+  let tab = lastTab;
   const body = h('div.clock-body', {});
   let live = []; // run a few times a second to move the hands along
   const ticking = (el, text) => { const run = () => { const t = text(); if (el.textContent !== t) el.textContent = t; }; live.push(run); run(); return el; };
@@ -127,9 +127,9 @@ export function openClock() {
       ...watch.laps.map((at, i) => h('div.clock-row', {}, h('div', {}, `Lap ${i + 1}`), h('span', {}, precise(at - (watch.laps[i - 1] ?? 0))), h('small', {}, precise(at)))).reverse()];
     },
   };
-  const tabs = TABS.map(([id, name]) => h('button', { type: 'button', role: 'tab', 'data-tab': id, onclick: () => { tab = id; draw(); } }, name));
+  const tabs = TABS.map(([id, name]) => h('button', { type: 'button', role: 'tab', 'data-tab': id, onclick: () => { tab = lastTab = id; draw(); } }, name));
   let state = '';
-  const phase = () => [...doc.data.timers.map((t) => t.end && t.end <= Date.now()), ...doc.data.alarms.map(isOn)].join();
+  const phase = () => [...doc.data.timers.map((t) => t.end && t.end <= Date.now()), ...doc.data.alarms.map(isOn), watch.from, watch.laps.length].join();
   const draw = () => {
     live = [];
     state = phase();
@@ -142,8 +142,8 @@ export function openClock() {
   window.addEventListener('region-changed', draw);
   win = openWindow({
     title: 'Clock', app: 'clock', width: 460, height: 520, handle, content: h('div.column.solid', {}, handle, body),
-    onClose: () => { win = null; clearInterval(timer); doc.removeEventListener('change', draw); window.removeEventListener('region-changed', draw); },
+    onClose: () => { clearInterval(timer); doc.removeEventListener('change', draw); window.removeEventListener('region-changed', draw); },
   });
   draw();
   attempt(() => doc.refresh());
-}
+});

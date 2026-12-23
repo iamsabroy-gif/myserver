@@ -1,7 +1,7 @@
 import { api, rawUrl, upload, uploadBig, filesChanged, join, dirname, basename, formatSize, formatDate, kindOf } from './api.js';
 import { h, icon, iconButton, picture, toast, attempt, confirmBox, promptBox, menu } from './ui.js';
 import { openWindow } from './wm.js';
-import { openFile, openEditor, unzip } from './apps.js';
+import { openFile, openEditor, openMarkup, unzip } from './apps.js';
 import { look, looking, closeLook } from './quicklook.js';
 import { saveLook } from './prefs.js';
 import { currentLook } from './wallpaper.js';
@@ -331,12 +331,14 @@ export class FolderView {
     const fixed = this.chosen().some((i) => PROTECTED(i.path));
     menu(x, y, [
       { label: 'Open', run: () => this.open() },
+      !many && item.dir && { label: 'Open in new window', run: () => openFiles(item.path) },
       !many && !item.dir && !['text', 'word'].includes(kindOf(item)) && !/\.xlsx$/i.test(item.name) && { label: 'Open as text', run: () => openEditor(item) },
       !many && { label: 'Quick Look', run: () => this.look(item) },
       { label: many || item.dir ? 'Download as zip' : 'Download', run: () => download(this.chosen()) },
       { label: 'Tags and favourite…', run: () => this.showTags(x, y) },
       !many && { label: 'Share…', run: () => shareFile(item) },
       !many && !item.dir && { label: 'Earlier versions…', run: () => openHistory(item) },
+      !many && kindOf(item) === 'pdf' && { label: 'Sign and mark up', run: () => openMarkup(item) },
       !many && kindOf(item) === 'image' && { label: 'Use as wallpaper', run: () => saveLook({ image: item.path }) },
       null,
       { label: 'Cut', disabled: fixed, run: () => this.setClipboard(true) },

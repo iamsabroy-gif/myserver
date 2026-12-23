@@ -1,4 +1,5 @@
 import { api, rawUrl, filesChanged, join, formatSize, kindOf } from './api.js';
+import { subtitles } from './subtitles.js';
 import { h, iconButton, confirmBox, promptBox, attempt, toast } from './ui.js';
 import { openWindow } from './wm.js';
 import { followVolume } from './prefs.js';
@@ -16,13 +17,19 @@ export function openFile(item, siblings = [], asText = false) {
   if (kind === 'image') return openImages(item, siblings.filter((s) => kindOf(s) === 'image'));
   if (kind === 'video' || kind === 'audio') return openMedia(item, kind);
   if (kind === 'pdf') {
-    return openWindow({ state: () => item.path, title: item.name, app: 'viewer', pic: 'pdf', width: 820, height: 900, content: h('iframe.pdf', { src: rawUrl(item.path), title: item.name }) });
+    const win = openWindow({
+      state: () => item.path, title: item.name, app: 'viewer', pic: 'pdf', width: 820, height: 900,
+      content: h('div.column', {}, h('div.toolbar', {}, h('span.grow', {}), h('button', { type: 'button', onclick: async () => { await win.close(); openMarkup(item); } }, 'Sign and mark up')), h('iframe.pdf', { src: rawUrl(item.path), title: item.name })),
+    });
+    return win;
   }
   if (kind === 'sheet') return import('./sheet.js').then((m) => m.openSheet(item));
   if (kind === 'word') return import('./docx.js').then((m) => m.openDocx(item));
   if (/\.zip$/i.test(item.name)) return openZip(item);
   return openUnknown(item);
 }
+
+export const openMarkup = (item) => attempt(() => import('./pdfmark.js').then((m) => m.openMarkup(item)));
 
 const saveToDevice = (item) => h('a', { href: rawUrl(item.path, true), download: item.name }).click();
 
@@ -59,7 +66,7 @@ function openMedia(item, kind) {
   const player = h(kind, { src: rawUrl(item.path), controls: true, autoplay: true, 'data-autofocus': '', onerror: () => stage.replaceChildren(cantShow(item)) });
   stage.append(player);
   const release = followVolume(player);
-  openWindow({ state: () => item.path, onClose: release, title: item.name, app: 'viewer', pic: kind, content: stage, width: kind === 'audio' ? 420 : 800, height: kind === 'audio' ? 180 : 500 });
+  openWindow({ state: () => item.path, onClose: release, title: item.name, app: 'viewer', pic: kind, content: kind === 'video' ? h('div.viewer', {}, stage, h('div.viewer-bar', {}, subtitles(player, item))) : stage, width: kind === 'audio' ? 420 : 800, height: kind === 'audio' ? 180 : 500 });
 }
 
 export function openImages(item, all) {

@@ -2,7 +2,7 @@
 // the menu bar shows a play button for as long as something is loaded.
 import { api, rawUrl } from './api.js';
 import { h, icon, iconButton, attempt, toast, picture } from './ui.js';
-import { openWindow } from './wm.js';
+import { openWindow, appWindow } from './wm.js';
 import { pickFiles } from './files.js';
 import { followVolume } from './prefs.js';
 
@@ -62,15 +62,14 @@ bus.addEventListener('change', () => {
   document.getElementById('menu-extras')?.append(mini);
 });
 
-let win = null;
-export function openMusic() {
-  if (win) return win.focus();
+export const openMusic = appWindow('music', () => {
+  let win;
   const table = h('div.songs', { tabIndex: 0, 'data-autofocus': '' });
   const title = h('strong', {}), artist = h('small', {});
   const at = h('span.time', {}), total = h('span.time', {});
   const seek = h('input', { type: 'range', min: 0, max: 1, step: 'any', value: 0, 'aria-label': 'Position', oninput: () => { if (audio.duration) audio.currentTime = seek.value * audio.duration; } });
   const volume = h('input.volume', { type: 'range', min: 0, max: 1, step: 0.01, value: own, 'aria-label': 'Volume', oninput: () => { own = Number(volume.value); applyVolume(); } });
-  const mix = iconButton('shuffle', 'Shuffle', () => { shuffle = !shuffle; queue = order(current); paint(); });
+  const mix = iconButton('shuffle', 'Shuffle', () => { shuffle = !shuffle; queue = order(current); current ? tell() : paint(); });
   const main = h('button.play', { type: 'button', onclick: toggle });
 
   const tick = () => {
@@ -88,7 +87,8 @@ export function openMusic() {
     tick();
   };
   const load = async () => {
-    const all = await attempt(() => api.get('/api/media?kind=audio'));
+    // Voice recordings have their own app.
+    const all = (await attempt(() => api.get('/api/media?kind=audio')))?.filter((s) => !s.path.startsWith('Recordings/'));
     if (!all) return;
     songs = all.sort((a, b) => collator.compare(a.artist ?? '\uffff', b.artist ?? '\uffff') || collator.compare(a.album ?? '', b.album ?? '') || (a.track ?? 0) - (b.track ?? 0) || collator.compare(nameOf(a), nameOf(b)));
     if (current) queue = order(songs.find((s) => s.path === current.path));
@@ -108,7 +108,6 @@ export function openMusic() {
       h('div.controls', {}, mix, iconButton('prev', 'Previous', back), main, iconButton('next', 'Next', () => step(1))), volume,
       iconButton('upload', 'Add songs to Music', () => pickFiles('Music', 'audio/*'))), table),
     onClose: () => {
-      win = null;
       bus.removeEventListener('change', paint);
       audio.removeEventListener('timeupdate', tick);
       audio.removeEventListener('loadedmetadata', tick);
@@ -117,4 +116,4 @@ export function openMusic() {
   });
   paint();
   load();
-}
+});

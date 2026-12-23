@@ -6,9 +6,15 @@ import { saveLook } from './prefs.js';
 import { dateText, firstDay } from './dates.js';
 import * as calendar from './calendar.js';
 import * as tasks from './tasks.js';
+import * as clocks from './clock.js';
+import * as habits from './habits.js';
+import * as budget from './budget.js';
+import * as news from './news.js';
+import { openImages } from './apps.js';
+import { showThumb } from './thumbs.js';
 
-export const WIDGETS = { calendar: 'Calendar', tasks: 'Tasks', server: 'Server status' };
-export const widgetsOn = () => currentLook().widgets ?? Object.keys(WIDGETS);
+export const WIDGETS = { calendar: 'Calendar', tasks: 'Tasks', server: 'Server status', clock: 'Clock', habits: 'Habits', budget: 'Budget', news: 'News', photo: 'Photo of the day' };
+export const widgetsOn = () => currentLook().widgets ?? ['calendar', 'tasks', 'server'];
 export const toggleWidget = (id) => saveLook({ widgets: Object.keys(WIDGETS).filter((w) => (w === id) !== widgetsOn().includes(w)) });
 const settings = (pane) => window.dispatchEvent(new CustomEvent('open-settings', { detail: pane }));
 
@@ -35,6 +41,36 @@ function todo(el) {
     ...(open.length ? [] : [h('p', {}, h('small', {}, 'Nothing to do.'))]));
 }
 
+const head = (run, name, more) => h('button.widget-head', { type: 'button', onclick: () => run() }, h('strong', {}, name), more);
+const line = (text) => h('p', {}, h('small', {}, text));
+function time(el) {
+  const now = new Date(), show = (timeZone) => { try { return dateText(now, { hour: 'numeric', minute: '2-digit', timeZone }); } catch { return ''; } };
+  el.replaceChildren(head(clocks.openClock, 'Clock'), h('div.widget-time', {}, show()), ...clocks.doc.data.zones.slice(0, 4).map((z) => h('div.widget-meter', {}, h('span', {}, String(z.name ?? z.zone ?? z).split('/').at(-1).replace(/_/g, ' ')), h('small', {}, show(z.zone ?? z)))));
+}
+function habit(el) {
+  const now = tasks.today(), { items } = habits.doc.data;
+  el.replaceChildren(head(habits.openHabits, 'Habits', items.length ? `${items.filter((i) => i.done.includes(now)).length} of ${items.length}` : ''),
+    ...items.slice(0, 6).map((i) => h('label', {}, h('input', { type: 'checkbox', checked: i.done.includes(now), onchange: () => habits.toggle(i.id, now) }), h('span', {}, i.name))), ...(items.length ? [] : [line('No habits yet.')]));
+}
+function spending(el) {
+  const m = budget.monthOf(tasks.today().slice(0, 7)), limit = budget.doc.data.categories.reduce((n, c) => n + c.limit, 0);
+  el.replaceChildren(head(budget.openBudget, 'Budget', 'This month'), h('div.widget-meter', {}, h('span', {}, 'Spent'), h('small', {}, limit ? `${budget.money(m.out)} of ${budget.money(limit)}` : budget.money(m.out)), limit > 0 && h('progress', { max: limit, value: Math.min(m.out, limit), 'aria-label': 'Spent' })), h('div.widget-meter', {}, h('span', {}, 'Received'), h('small', {}, budget.money(m.in))));
+}
+function headlines(el) {
+  const list = news.latest(4);
+  el.replaceChildren(head(news.openNews, 'News'), ...list.map((a) => h('button.widget-line', { type: 'button', onclick: () => news.showArticle(a) }, a.title)), ...(list.length ? [] : [line(news.doc.data.feeds.length ? 'Nothing new.' : 'Add a site in News.')]));
+}
+async function photo(el) {
+  const all = (await api.get('/api/media?kind=image').catch(() => [])).filter((p) => !/\.svg$/i.test(p.name)).sort((a, b) => a.path.localeCompare(b.path));
+  // The same one all day, on every device.
+  const pick = all.length && all[[...tasks.today()].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % all.length];
+  if (pick && el.dataset.path === pick.path) return;
+  el.dataset.path = pick ? pick.path : '';
+  el.classList.toggle('widget-photo', !!pick);
+  el.replaceChildren(pick ? h('button', { type: 'button', 'aria-label': `Open ${pick.name}`, onclick: () => openImages(pick, all) }, showThumb(h('img', { alt: '', draggable: false }), pick, () => {})) : line('No photos yet.'));
+}
+const MORE = { clock: [time, clocks.doc], habits: [habit, habits.doc], budget: [spending, budget.doc], news: [headlines, news.doc], photo: [photo] };
+
 export function startWidgets() {
   const el = document.getElementById('widgets');
   const cards = {};
@@ -56,6 +92,7 @@ export function startWidgets() {
   const paint = () => {
     if (cards.calendar) month(cards.calendar);
     if (cards.tasks) todo(cards.tasks);
+    for (const [id, [draw]] of Object.entries(MORE)) if (cards[id]) draw(cards[id]);
   };
   const showing = () => el.offsetParent !== null || getComputedStyle(el).display !== 'none';
   let polling;
@@ -68,6 +105,12 @@ export function startWidgets() {
     clearTimeout(polling);
     polling = setTimeout(poll, 10_000);
   };
+  // What the extra widgets show is loaded only when they're on.
+  const fresh = async () => {
+    if (document.hidden || document.querySelector('.sign-in')) return;
+    await Promise.all(Object.entries(MORE).map(([id, [, doc]]) => cards[id] && doc?.refresh().catch(() => {})));
+    if (cards.news) news.refresh();
+  };
   let before = '';
   const arrange = () => {
     const on = widgetsOn();
@@ -78,6 +121,7 @@ export function startWidgets() {
       el.replaceChildren(...Object.values(cards));
       document.documentElement.classList.toggle('has-widgets', Object.keys(cards).length > 0);
       poll();
+      fresh();
     }
     paint();
   };
@@ -85,6 +129,12 @@ export function startWidgets() {
   arrange();
   for (const e of ['look-changed', 'region-changed']) window.addEventListener(e, arrange);
   for (const d of [calendar.doc, tasks.doc]) d.addEventListener('change', paint);
+  for (const [id, [draw, doc]] of Object.entries(MORE)) doc?.addEventListener('change', () => cards[id] && draw(cards[id]));
+  news.onNews(() => cards.news && headlines(cards.news));
+  window.addEventListener('files-changed', () => cards.photo && photo(cards.photo));
+  setInterval(() => cards.clock && time(cards.clock), 5000);
+  setInterval(fresh, 5 * 60_000);
+  document.addEventListener('visibilitychange', fresh);
   let day = tasks.today();
   setInterval(() => { if (day !== tasks.today()) { day = tasks.today(); paint(); } }, 20_000);
 }

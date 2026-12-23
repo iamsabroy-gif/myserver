@@ -4,6 +4,7 @@ export function h(tag, props = {}, ...children) {
   const el = document.createElement(name);
   if (classes.length) el.className = classes.join(' ');
   for (const [k, v] of Object.entries(props)) {
+    if (typeof v === 'boolean' && k.startsWith('aria-')) { el.setAttribute(k, v); continue; } // these need the word, true or false
     if (v === undefined || v === null || v === false) continue;
     if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else if (k in el && !k.includes('-') && k !== 'list') el[k] = v;
@@ -14,6 +15,8 @@ export function h(tag, props = {}, ...children) {
 }
 
 const LINE = {
+  undo: 'M8 5L4 9l4 4M4 9h10a5 5 0 010 10h-3', redo: 'M16 5l4 4-4 4M20 9H10a5 5 0 000 10h3',
+  windows: 'M3 5h8v6H3zM13 5h8v8h-8zM3 13h8v6H3zM13 15h8v4h-8z',
   back: 'M15 5l-7 7 7 7', forward: 'M9 5l7 7-7 7', up: 'M12 19V5M6 11l6-6 6 6',
   close: 'M6 6l12 12M18 6L6 18', min: 'M6 12h12', max: 'M6 6h12v12H6z',
   upload: 'M12 16V4M7 9l5-5 5 5M4 16v4h16v-4',
@@ -84,6 +87,11 @@ const PICTURES = {
   calculator: app('calculator', '<rect x="11" y="10" width="26" height="8" rx="2" fill="#d9f0e2"/>' + [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => `<rect x="${11 + (i % 3) * 9.200}" y="${21.500 + Math.floor(i / 3) * 6.200}" width="7.600" height="4.600" rx="1.400" fill="${i % 3 === 2 ? '#ff9f2e' : '#e9eaee'}"/>`).join('')),
   clock: app('clock', '<circle cx="24" cy="24" r="16.5" fill="#fff"/><path d="M24 10.500v2.500M24 35v2.500M10.500 24h2.500M35 24h2.500" stroke="#8d919b" stroke-width="2" stroke-linecap="round"/><path d="M24 24V15M24 24l6.500 4" stroke="#1d1d1f" stroke-width="2.600" stroke-linecap="round"/><path d="M24 24l-4 9" stroke="#f04438" stroke-width="1.500" stroke-linecap="round"/><circle cx="24" cy="24" r="1.800" fill="#f04438"/>'),
   contacts: app('contacts', '<circle cx="24" cy="19" r="6" fill="#fff"/><path d="M12.500 36.500q1-9.500 11.500-9.500t11.500 9.500z" fill="#fff"/>'),
+  news: app('news', '<rect x="10" y="11" width="28" height="26" rx="2.500" fill="#fff"/><path d="M14 16h20" stroke="#d5304a" stroke-width="3.200"/><path d="M27 22h7M27 27h7M14 32h20" stroke="#8d919b" stroke-width="2"/><rect x="14" y="21" width="9.500" height="7.500" fill="#f3a3ae"/>'),
+  habits: app('habits', '<g fill="none" stroke-width="4.500" stroke-linecap="round"><circle cx="24" cy="24" r="12" stroke="#fff" stroke-opacity=".35"/><path d="M24 12a12 12 0 11-11.400 8.300" stroke="#fff"/></g><path d="M19 24.500l3.600 3.600 7-7.600" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>'),
+  recipes: app('recipes', '<g fill="none" stroke="#fff" stroke-width="2.600" stroke-linecap="round"><path d="M13 11v7q0 4 3.500 4T20 18v-7M16.500 11v26"/></g><path d="M33 37V11q-6.500 3-6.500 11.500 0 3.500 4 3.500V37z" fill="#fff" stroke="#fff" stroke-linejoin="round"/>'),
+  budget: app('budget', '<path d="M11 17q0-3 3-3h19v4h1q3 0 3 3v12q0 3-3 3H14q-3 0-3-3z" fill="#fff"/><path d="M14 18h20" stroke="#1d7f86" stroke-width="1.600"/><circle cx="32" cy="27" r="2.500" fill="#1d7f86"/>'),
+  recorder: app('recorder', '<g stroke="#ff5a52" stroke-width="2.800" stroke-linecap="round"><path d="M10 22v4M14.700 18v12M19.300 21v6M24 11v26M28.700 17v14M33.300 20v8M38 22.500v3"/></g>'),
   store: app('store', '<path d="M24 12v16M17 22l7 7 7-7M13 36h22" fill="none" stroke="#fff" stroke-width="3.400" stroke-linecap="round" stroke-linejoin="round"/>'),
   web: app('web', '<g fill="none" stroke="#fff" stroke-width="2.200"><circle cx="24" cy="24" r="12.5"/><ellipse cx="24" cy="24" rx="5.5" ry="12.5"/><path d="M12 20h24M12 28h24"/></g>'),
   trash: '<path d="M10 12h28l-3 30q-.3 2-2 2H15q-1.700 0-2-2z" fill="url(#g-bin)"/><path d="M17 19l1.5 18M24 19v18M31 19l-1.5 18" fill="none" stroke="#7b8493" stroke-width="1.600" stroke-linecap="round"/><rect x="8" y="8" width="32" height="5" rx="2.5" fill="#e9edf2" stroke="#929aa8"/><path d="M19 8q0-3 2.5-3h5q2.5 0 2.5 3" fill="none" stroke="#929aa8" stroke-width="1.600"/>',
@@ -139,14 +147,15 @@ export const confirmBox = ({ title, text, buttons }) =>
       h('button', { type: 'button', onclick: () => done(undefined) }, buttons.length ? 'Cancel' : 'OK'),
       buttons.map((b) => h('button', { type: 'button', className: b.danger ? 'danger' : 'primary', autofocus: !b.danger, onclick: () => done(b.value) }, b.label)))));
 
-export const promptBox = ({ title, value = '', button, selectStem = false }) =>
+/** any: anything may be typed, such as a web address. Otherwise it has to work as a file name. */
+export const promptBox = ({ title, value = '', button, selectStem = false, any = false }) =>
   dialog((done) => {
     const input = h('input', { value, required: true, autocomplete: 'off', 'aria-label': title });
     const form = h('form', {
       onsubmit: (e) => {
         e.preventDefault();
         const v = input.value.trim();
-        if (v.includes('/') || v === '.' || v === '..') {
+        if (!any && (v.includes('/') || v === '.' || v === '..')) {
           input.setCustomValidity('Names can’t contain “/” or be just dots');
           return input.reportValidity();
         }

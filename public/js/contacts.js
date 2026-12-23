@@ -1,6 +1,6 @@
 import { Doc } from './api.js';
 import { h, iconButton, attempt, dialog, toast, menu, confirmBox } from './ui.js';
-import { openWindow } from './wm.js';
+import { openWindow, appWindow } from './wm.js';
 import { dateText } from './dates.js';
 import { readVcards, writeVcards } from './vcard.js';
 
@@ -29,9 +29,8 @@ const edit = (c) => dialog((done) => {
   h('div.actions', {}, h('button', { type: 'button', onclick: () => done() }, 'Cancel'), h('button.primary', {}, 'Save')));
 });
 
-let win = null;
-export function openContacts() {
-  if (win) return win.focus();
+export const openContacts = appWindow('contacts', () => {
+  let win;
   let chosen = null;
   const list = h('div.side-list', { role: 'list' });
   const filter = h('input', { type: 'search', placeholder: 'Search contacts', 'aria-label': 'Search contacts', 'data-autofocus': '', oninput: () => draw() });
@@ -85,7 +84,7 @@ export function openContacts() {
   const handle = h('div.toolbar', {}, h('strong.heading', {}, 'Contacts'), more, iconButton('plus', 'New contact', () => change()));
   const content = h('div.split', {}, h('aside.places', {}, filter, list), handle, h('div.pane', {}, h('button.back', { type: 'button', onclick: () => { chosen = null; draw(); } }, '‹ Contacts'), card, pick));
   doc.addEventListener('change', draw);
-  win = openWindow({ title: 'Contacts', app: 'contacts', width: 760, height: 500, handle, content, onClose: () => { win = null; doc.removeEventListener('change', draw); } });
+  win = openWindow({ title: 'Contacts', app: 'contacts', width: 760, height: 500, handle, content, onClose: () => { doc.removeEventListener('change', draw); } });
   draw();
   attempt(() => doc.refresh());
-}
+});

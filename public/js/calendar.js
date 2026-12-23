@@ -1,6 +1,6 @@
 import { Doc } from './api.js';
 import { h, iconButton, attempt, dialog } from './ui.js';
-import { openWindow } from './wm.js';
+import { openWindow, appWindow } from './wm.js';
 import { dateText, firstDay } from './dates.js';
 import { occurs } from './when.js';
 
@@ -48,9 +48,8 @@ async function edit(ev, isNew) {
   }));
 }
 
-let win = null;
-export function openCalendar() {
-  if (win) return win.focus();
+export const openCalendar = appWindow('calendar', () => {
+  let win;
   let shown = new Date();
   shown.setDate(1);
   const heading = h('strong.heading', {});
@@ -81,8 +80,8 @@ export function openCalendar() {
   window.addEventListener('region-changed', draw);
   win = openWindow({
     title: 'Calendar', app: 'calendar', width: 860, height: 620, handle, content: h('div.column.solid', {}, handle, grid),
-    onClose: () => { win = null; doc.removeEventListener('change', draw); window.removeEventListener('region-changed', draw); },
+    onClose: () => { doc.removeEventListener('change', draw); window.removeEventListener('region-changed', draw); },
   });
   draw();
   attempt(() => doc.load());
-}
+});

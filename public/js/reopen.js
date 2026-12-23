@@ -33,7 +33,7 @@ async function reopen({ app, state }, apps) {
   }
   const a = apps.find((x) => x.id === app);
   // A web link opens a browser tab, which nobody asked for just now.
-  if (a && !a.hidden && !app.startsWith('app:link-')) return a.run();
+  if (a && !a.hidden && !app.startsWith('app:link-')) return a.run(true);
 }
 
 export async function restoreWindows(apps) {
@@ -41,7 +41,7 @@ export async function restoreWindows(apps) {
   const space = Number(sessionStorage.getItem('space')) || 0;
   try { list = JSON.parse(sessionStorage.getItem(KEY) ?? localStorage.getItem(KEY)) ?? []; } catch { /* start with none */ }
   if (currentLook().reopen !== false) {
-    for (const w of list.slice(-12)) {
+    for (const w of list.slice(-20)) {
       const before = windows().length;
       placeNext(w);
       await Promise.race([Promise.resolve(reopen(w, apps)).catch(() => {}), new Promise((r) => setTimeout(r, 4000))]);

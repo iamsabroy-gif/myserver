@@ -1,6 +1,6 @@
 import { Doc } from './api.js';
 import { h, iconButton, attempt, dialog } from './ui.js';
-import { openWindow } from './wm.js';
+import { openWindow, appWindow } from './wm.js';
 
 const doc = new Doc('bookmarks', { items: [] });
 
@@ -42,9 +42,8 @@ async function edit(item) {
   }));
 }
 
-let win = null;
-export function openBookmarks() {
-  if (win) return win.focus();
+export const openBookmarks = appWindow('bookmarks', () => {
+  let win;
   const body = h('div.marks', {});
   const filter = h('input', { type: 'search', placeholder: 'Search bookmarks', 'aria-label': 'Search bookmarks', 'data-autofocus': '', oninput: () => draw() });
   const draw = () => {
@@ -63,8 +62,8 @@ export function openBookmarks() {
   win = openWindow({
     title: 'Bookmarks', app: 'bookmarks', width: 700, height: 480,
     content: h('div.column', {}, h('div.toolbar', {}, filter, iconButton('plus', 'New bookmark', () => edit())), body),
-    onClose: () => { win = null; doc.removeEventListener('change', draw); },
+    onClose: () => { doc.removeEventListener('change', draw); },
   });
   draw();
   attempt(() => doc.load());
-}
+});

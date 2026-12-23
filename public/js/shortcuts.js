@@ -3,6 +3,7 @@ import { currentLook } from './wallpaper.js';
 import { saveLook } from './prefs.js';
 import { windows, activeWindow, goSpace, currentSpace, spaceCount } from './wm.js';
 import { lock } from './control.js';
+import { overview, switchWindow } from './overview.js';
 
 const mac = /Mac|iP(hone|ad)/.test(navigator.platform);
 const MODS = [['ctrlKey', 'Ctrl'], ['altKey', 'Alt'], ['shiftKey', 'Shift'], ['metaKey', 'Meta']];
@@ -12,10 +13,13 @@ let extra = {}; // things only main.js can do
 export const ACTIONS = [
   { id: 'search', name: 'Search', keys: 'Mod+KeyK', run: () => extra.search() },
   { id: 'lock', name: 'Lock the screen', keys: 'Ctrl+Alt+KeyL', run: lock },
-  { id: 'next-window', name: 'Next window', keys: 'Ctrl+Alt+KeyN', run: () => {
-    const all = windows().filter((w) => !w.minimised && w.space === currentSpace());
-    if (all.length) all[(all.indexOf(activeWindow()) + 1) % all.length].focus();
+  { id: 'new-window', name: 'New window of this app', keys: 'Ctrl+Alt+KeyN', run: () => {
+    const a = extra.apps().find((x) => x.id === (activeWindow()?.app ?? 'files'));
+    if (a?.run && !a.one) a.run(true);
   } },
+  { id: 'next-window', name: 'Next window', keys: 'Ctrl+Backquote', run: (held) => switchWindow(1, held) },
+  { id: 'last-window', name: 'Previous window', keys: 'Ctrl+Shift+Backquote', run: (held) => switchWindow(-1, held) },
+  { id: 'overview', name: 'Show all windows', keys: 'Ctrl+Alt+ArrowUp', run: () => overview() },
   { id: 'close', name: 'Close window', keys: 'Ctrl+Alt+KeyW', run: win((w) => w.close()) },
   { id: 'minimise', name: 'Minimise window', keys: 'Ctrl+Alt+KeyM', run: win((w) => w.minimise()) },
   { id: 'zoom', name: 'Zoom window', keys: 'Ctrl+Alt+Enter', run: win((w) => w.toggleZoom()) },
@@ -26,7 +30,7 @@ export const ACTIONS = [
   { id: 'last-space', name: 'Previous desktop', keys: 'Ctrl+Alt+ArrowLeft', run: () => goSpace((currentSpace() + spaceCount() - 1) % spaceCount()) },
 ];
 /** Every app can have one too; they start without. */
-export const actions = () => [...ACTIONS, ...(extra.apps?.() ?? []).filter((a) => a.run).map((a) => ({ id: `app:${a.id}`, name: `Open ${a.name}`, keys: '', run: a.run }))];
+export const actions = () => [...ACTIONS, ...(extra.apps?.() ?? []).filter((a) => a.run).map((a) => ({ id: `app:${a.id}`, name: `Open ${a.name}`, keys: '', run: () => a.run() }))];
 export const keysFor = (a) => currentLook().shortcuts?.[a.id] ?? a.keys;
 export const setKeys = (a, keys) => {
   const next = { ...currentLook().shortcuts };
@@ -59,6 +63,6 @@ export function startShortcuts(more) {
     if (!a) return;
     e.preventDefault();
     e.stopPropagation();
-    a.run();
+    a.run(e.ctrlKey || e.altKey || e.metaKey);
   }, true);
 }

@@ -1,6 +1,6 @@
 // The Calculator, and the arithmetic behind it, which search uses as well.
 import { h, icon } from './ui.js';
-import { openWindow } from './wm.js';
+import { openWindow, appWindow } from './wm.js';
 
 /** Work out "2 + 3 × 4". Throws if it isn't a sum. 200 + 10% is 220, as on a pocket calculator. */
 export function evaluate(text) {
@@ -69,9 +69,8 @@ export function answer(text) {
   }
 }
 
-let win = null;
-export function openCalculator() {
-  if (win) return win.focus();
+export const openCalculator = appWindow('calculator', () => {
+  let win;
   const past = h('div.calc-past', { 'aria-label': 'Earlier results' });
   // The on-screen keys are enough on a phone, so its keyboard stays away.
   const input = h('input.calc-input', { 'aria-label': 'Sum', inputMode: 'none', autocomplete: 'off', spellcheck: false, placeholder: '0', 'data-autofocus': '' });
@@ -126,5 +125,5 @@ export function openCalculator() {
     else return;
     e.preventDefault();
   });
-  win = openWindow({ title: 'Calculator', app: 'calculator', width: 330, height: 470, content: h('div.calc', {}, past, input, live, keys), onClose: () => { win = null; } });
-}
+  win = openWindow({ title: 'Calculator', app: 'calculator', width: 330, height: 470, content: h('div.calc', {}, past, input, live, keys) });
+});

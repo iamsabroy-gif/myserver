@@ -2,7 +2,7 @@
 import { api, filesChanged } from './api.js';
 import { h, iconButton, attempt, toast, confirmBox, snippet } from './ui.js';
 import { openHistory } from './history.js';
-import { openWindow } from './wm.js';
+import { openWindow, appWindow } from './wm.js';
 import { markdown } from './markdown.js';
 import { unsaved } from './apps.js';
 import { dateText } from './dates.js';
@@ -12,9 +12,8 @@ const DIR = 'Notes';
 const file = (title) => `${DIR}/${title}.md`;
 const clean = (t) => t.replace(/[/\\\0]/g, '-').replace(/^\.+/, '').trim().slice(0, 120);
 
-let win = null;
-export async function openNotes() {
-  if (win) return win.focus();
+export const openNotes = appWindow('notes', async () => {
+  let win;
   let notes = [];
   let note = null; // {title, mtime, saved}
   let timer;
@@ -81,6 +80,14 @@ export async function openNotes() {
 
   // Before locking, and again after signing in if that didn't work out.
   const saveNow = (e) => { if (dirty()) { const done = save(); e.detail?.push(done); } };
+  // The same note in another window: show what was written there.
+  const follow = ({ detail: d }) => {
+    if (d.from === box || d.title !== note?.title || dirty()) return;
+    box.value = d.value;
+    Object.assign(note, { mtime: d.mtime, saved: box.value });
+    if (reading) setReading(true);
+  };
+  window.addEventListener('note-saved', follow);
   window.addEventListener('before-lock', saveNow);
   window.addEventListener('signed-in', saveNow);
   /** Save if needed. Saves run one after another; resolves to whether all is saved. */
@@ -106,6 +113,7 @@ export async function openNotes() {
         }
         n.mtime = r.mtime;
         n.saved = value;
+        window.dispatchEvent(new CustomEvent('note-saved', { detail: { from: box, title: n.title, value, mtime: r.mtime } }));
         if (!dirty()) unsaved.delete(box);
         status('Saved');
         return true;
@@ -132,6 +140,7 @@ export async function openNotes() {
       unsaved.delete(box);
       title.value = note.title;
       status('');
+      win?.setTitle(note.title);
       editor.hidden = false;
       blank.hidden = true;
       content.classList.add('has-note');
@@ -144,7 +153,7 @@ export async function openNotes() {
     if (!note || !to || to === note.title) { title.value = note?.title ?? ''; return; }
     if (!(await save())) return;
     const ok = await attempt(() => api.post('/api/move', { from: file(note.title), to: file(to) }));
-    if (ok) note.title = to;
+    if (ok) { note.title = to; win?.setTitle(to); }
     title.value = note.title;
     filesChanged();
   }
@@ -172,6 +181,7 @@ export async function openNotes() {
   }
   function close() {
     note = null;
+    win?.setTitle('Notes');
     unsaved.delete(box);
     editor.hidden = true;
     blank.hidden = false;
@@ -231,7 +241,7 @@ export async function openNotes() {
   window.addEventListener('files-changed', load);
   win = openWindow({
     title: 'Notes', app: 'notes', width: 880, height: 580, handle, content, canClose: leave,
-    onClose: () => { win = null; unsaved.delete(box); clearTimeout(timer); window.removeEventListener('files-changed', load); window.removeEventListener('before-lock', saveNow); window.removeEventListener('signed-in', saveNow); },
+    onClose: () => { window.removeEventListener('note-saved', follow); unsaved.delete(box); clearTimeout(timer); window.removeEventListener('files-changed', load); window.removeEventListener('before-lock', saveNow); window.removeEventListener('signed-in', saveNow); },
   });
   await load();
-}
+});

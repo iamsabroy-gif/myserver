@@ -1,9 +1,10 @@
 // The menu bar along the top and the Dock along the bottom.
 import { h, picture, icon, iconButton, menu, menuAnchor, dismissMenu } from './ui.js';
-import { windows, activeWindow, goSpace, currentSpace, spaceCount } from './wm.js';
+import { windows, activeWindow, windowName, goSpace, currentSpace, spaceCount } from './wm.js';
 import { currentLook, calm, dockHides } from './wallpaper.js';
 import { saveLook } from './prefs.js';
 import { dateText } from './dates.js';
+import { overview } from './overview.js';
 import { panel, controlPanel, lock } from './control.js';
 import { noticePanel, quiet } from './notify.js';
 import { restartServer, shutDownServer, signOut } from './power.js';
@@ -18,6 +19,8 @@ export function startShell(getApps, toggleSearch) {
   window.addEventListener('apps-changed', () => window.dispatchEvent(new Event('windows-changed')));
   window.dispatchEvent(new Event('windows-changed'));
 }
+
+const canOpenMore = (a) => !!a.run && !a.one && !a.id.startsWith('app:link-');
 
 function menuBar(app, toggleSearch) {
   const bar = document.getElementById('menubar');
@@ -100,20 +103,22 @@ function menuBar(app, toggleSearch) {
     ], { 'aria-label': 'Server menu' }),
     name,
     button('File', () => [
-      { label: 'New Files Window', run: app('files').run },
+      { label: `New ${app(win()?.app ?? 'files').name} Window`, disabled: !canOpenMore(app(win()?.app ?? 'files')), run: () => app(win()?.app ?? 'files').run(true) },
+      (win()?.app ?? 'files') !== 'files' && { label: 'New Files Window', run: app('files').run },
       { label: 'New Text File', run: app('editor').run },
       null,
       { label: 'Close Window', disabled: !win(), run: () => win()?.close() },
-    ]),
+    ].filter((i) => i !== false)),
     button('Window', () => [
+      { label: 'Show All Windows', run: overview }, null,
       { label: 'Minimise', disabled: !win(), run: () => win()?.minimise() },
       { label: 'Zoom', disabled: !win(), run: () => win()?.toggleZoom() },
       { label: 'Left Half', disabled: !win(), run: () => win()?.setMode('left') },
       { label: 'Right Half', disabled: !win(), run: () => win()?.setMode('right') },
       windows().length > 0 && null,
-      ...windows().map((w) => ({ label: `${w === win() ? '✓ ' : ''}${w.title}`, run: () => w.focus() })),
+      ...windows().map((w) => ({ label: `${w === win() ? '✓ ' : ''}${windowName(w)}`, run: () => w.focus() })),
     ].filter((i) => i !== false), { className: 'window-menu' }),
-    h('span.space', {}), h('span', { id: 'menu-extras' }), spaces, still, battery, search, control, clock);
+    h('span.space', {}), h('span', { id: 'menu-extras' }), iconButton('windows', 'Show all windows', overview), spaces, still, battery, search, control, clock);
   window.addEventListener('windows-changed', () => { name.textContent = app(win()?.app ?? 'files').name; });
   bar.hidden = false;
 }
@@ -176,21 +181,26 @@ function dock(getApps, app) {
     if (!mine.length) return a.run?.();
     const open = mine.filter((w) => !w.minimised && (w.space === currentSpace() || !mine.some((x) => !x.minimised && x.space === currentSpace())));
     if (!open.length) return mine.at(-1).focus();
-    // Bring all of the app's windows forward, keeping their order.
-    open.sort((p, q) => p.el.style.zIndex - q.el.style.zIndex).forEach((w) => w.focus());
+    open.sort((p, q) => p.el.style.zIndex - q.el.style.zIndex);
+    // Already in it: go round its windows, one with each click. Otherwise bring all of them forward, keeping their order.
+    if (activeWindow()?.app === a.id) open[0].focus();
+    else open.forEach((w) => w.focus());
   };
   const pins = () => currentLook().dock ?? DEFAULT_DOCK;
   const pinMenu = (a, x, y) => {
     const pinned = pins().includes(a.id);
     const mine = windows().filter((w) => w.app === a.id);
     menu(x, y, [
-      a.run && { label: 'Open', run: a.run },
+      ...mine.map((w) => ({ label: `${w === activeWindow() ? '✓ ' : ''}${windowName(w)}`, run: () => w.focus() })),
+      mine.length > 0 && null,
+      !mine.length && a.run && { label: 'Open', run: () => a.run() },
+      mine.length > 0 && canOpenMore(a) && { label: 'New Window', run: () => a.run(true) },
       a.run && a.id !== 'trash' && {
         label: pinned ? 'Remove from Dock' : 'Keep in Dock',
         run: () => { saveLook({ dock: pinned ? pins().filter((p) => p !== a.id) : [...pins(), a.id] }); draw(); },
       },
       mine.length > 0 && { label: 'Quit', run: async () => { for (const w of mine) await w.close(); } },
-    ].filter(Boolean));
+    ].filter((i) => i !== false && i !== undefined));
   };
   const draw = () => {
     const apps = getApps();
@@ -198,7 +208,9 @@ function dock(getApps, app) {
     const running = (a) => all.some((w) => w.app === a.id);
     const icon = (a) => {
       const b = item(a.name, a.pic ?? a.id, () => click(a), running(a));
-      b.addEventListener('contextmenu', (e) => { e.preventDefault(); pinMenu(a, e.clientX, e.clientY - 110); });
+      const n = Math.min(3, all.filter((w) => w.app === a.id).length);
+      if (n > 1) b.append(h('i', { className: `more-dots n${n}` }));
+      b.addEventListener('contextmenu', (e) => { e.preventDefault(); pinMenu(a, e.clientX, e.clientY - 110 - 30 * all.filter((w) => w.app === a.id).length); });
       return b;
     };
     const pinned = pins().map((id) => apps.find((a) => a.id === id)).filter(Boolean);
@@ -207,7 +219,7 @@ function dock(getApps, app) {
       ...pinned.map(icon),
       ...apps.filter((a) => a.id !== 'trash' && running(a) && !pinned.includes(a)).map(icon),
       h('hr'),
-      ...all.filter((w) => w.minimised).map((w) => item(w.title, w.pic, () => w.focus())),
+      ...all.filter((w) => w.minimised).map((w) => item(windowName(w), w.pic, () => w.focus())),
       icon(app('trash')));
     magnify();
   };
